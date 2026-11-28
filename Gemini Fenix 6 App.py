@@ -18487,11 +18487,224 @@ def _mls_profile_kurz(raw):
     return " · ".join(str(b) for b in bits)
 
 
+# --- Eingelesene Lehrbuecher pruefen (Jan 29.11.2026: "wie die Spottexte in
+# MWS - am Laptop liest und korrigiert es sich schneller als am Handy") ------
+# Die EINE Kopplung zur MLS-App: Feldnamen der Kapitel-JSONs und die Liste der
+# Aufgabentypen (mls_core/prompts.EXERCISE_TYPES). Private Arbeitsblaetter und
+# Hefte (owner_id gesetzt) bleiben draussen - in der App steht "nur du siehst es".
+_MLS_EX_TYPES = {
+    "luecke": "Lückentext", "verbform": "Verbform einsetzen", "frage": "Fragen bilden",
+    "satzbau": "Sätze bauen/umstellen", "zuordnung": "Zuordnen", "dialog": "Dialog ergänzen",
+    "uebersetzen": "Übersetzen", "hoeren": "Hörverstehen", "lesen": "Leseverstehen",
+    "sonstiges": "Sonstiges",
+}
+
+
+def _mls_json_list(raw):
+    try:
+        v = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return v if isinstance(v, list) else []
+
+
+def _mls_clean_vocab(records):
+    """Zeilen des Editors -> saubere Vokabelliste: ohne Leerzeilen, ohne
+    doppelte Woerter (das erste bleibt). -> (liste, anzahl_dubletten)."""
+    out, seen, doppelt = [], set(), 0
+    for r in records or []:
+        tg = str(r.get("target") or "").strip()
+        nt = str(r.get("native") or "").strip()
+        if not tg or not nt or tg.lower() == "nan":
+            continue
+        if tg.lower() in seen:
+            doppelt += 1
+            continue
+        seen.add(tg.lower())
+        out.append({"target": tg[:120], "native": nt[:120],
+                    "article": str(r.get("article") or "").strip()[:10],
+                    "note": str(r.get("note") or "").strip()[:120]})
+    return out, doppelt
+
+
+def _mls_clean_exercises(records):
+    out = []
+    for r in records or []:
+        focus = str(r.get("focus") or "").strip()[:120]
+        if not focus or focus.lower() == "nan":
+            continue
+        typ = str(r.get("type") or "sonstiges").strip().lower()
+        try:
+            count = max(0, int(float(r.get("count") or 0)))
+        except (TypeError, ValueError):
+            count = 0
+        out.append({"type": typ if typ in _MLS_EX_TYPES else "sonstiges", "focus": focus,
+                    "count": count, "difficulty": str(r.get("difficulty") or "").strip().lower()[:10]})
+    return out[:10]
+
+
+def _mls_books_editor():
+    """Buch waehlen -> Kapiteluebersicht -> ein Kapitel breit bearbeiten."""
+    eng = get_engine()
+    # Pruefvermerk: eigene Spalte, einmal anlegen (die MLS-App kennt sie auch).
+    if not st.session_state.get("_mls_bk_col"):
+        try:
+            with eng.begin() as conn:
+                conn.execute(text("ALTER TABLE mls.book_chapters ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP"))
+        except Exception:  # noqa: BLE001 - gibt es schon / kein Recht: unten zeigt sich's
+            pass
+        st.session_state["_mls_bk_col"] = True
+    try:
+        with eng.connect() as conn:
+            buecher = conn.execute(text(
+                "SELECT b.id, b.lang, b.title,"
+                " (SELECT COUNT(*) FROM mls.book_chapters c"
+                "   WHERE c.book_id = b.id AND c.owner_id IS NULL) AS n,"
+                " (SELECT COUNT(*) FROM mls.book_chapters c WHERE c.book_id = b.id AND c.owner_id IS NULL"
+                "   AND c.reviewed_at IS NOT NULL"
+                "   AND c.reviewed_at >= COALESCE(c.updated_at, c.created_at)) AS ok"
+                " FROM mls.books b ORDER BY b.lang, b.title")).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"Bücher nicht lesbar: {exc}")
+        return
+    buecher = [b for b in buecher if int(b["n"] or 0) > 0]
+    if not buecher:
+        st.caption("Noch keine eingelesenen Kapitel.")
+        return
+    nach_id = {int(b["id"]): b for b in buecher}
+    bid = st.selectbox(
+        "Buch", list(nach_id), key="mls_bk_book",
+        format_func=lambda i: f"{nach_id[i]['lang']} · {nach_id[i]['title']} · "
+                              f"{int(nach_id[i]['ok'] or 0)}/{int(nach_id[i]['n'])} geprüft")
+    try:
+        with eng.connect() as conn:
+            kap = conn.execute(text(
+                "SELECT id, number, title, topic, vocab_json, grammar_json, exercises_json,"
+                " created_at, updated_at, reviewed_at FROM mls.book_chapters"
+                " WHERE book_id = :b AND owner_id IS NULL ORDER BY number"), {"b": bid}).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        st.warning(f"Kapitel nicht lesbar: {exc}")
+        return
+    if not kap:
+        st.caption("Dieses Buch hat keine geteilten Kapitel.")
+        return
+
+    def _status(c):
+        stand = c["updated_at"] or c["created_at"]
+        if not c["reviewed_at"]:
+            return "offen"
+        return "✅ geprüft" if c["reviewed_at"] >= stand else "🔁 seitdem ergänzt"
+
+    st.dataframe(pd.DataFrame([{
+        "Nr.": int(c["number"]), "Titel": c["title"] or "", "Thema": c["topic"] or "",
+        "Vokabeln": len(_mls_json_list(c["vocab_json"])),
+        "Grammatik": len(_mls_json_list(c["grammar_json"])),
+        "Übungstypen": len(_mls_json_list(c["exercises_json"])),
+        "Stand": str(c["updated_at"] or c["created_at"])[:16], "Prüfung": _status(c),
+    } for c in kap]), hide_index=True, use_container_width=True)
+
+    kid_liste = [int(c["id"]) for c in kap]
+    je_id = {int(c["id"]): c for c in kap}
+    # "Speichern & weiter" setzt das naechste Kapitel VOR dem Widget
+    nxt = st.session_state.pop("_mls_bk_next", None)
+    if nxt in je_id:
+        st.session_state["mls_bk_chapter"] = nxt
+    if st.session_state.get("mls_bk_chapter") not in je_id:
+        # erstes ungeprueftes Kapitel zuerst
+        offen = [i for i in kid_liste if not _status(je_id[i]).startswith("✅")]
+        st.session_state["mls_bk_chapter"] = (offen or kid_liste)[0]
+    kid = st.selectbox(
+        "Kapitel bearbeiten", kid_liste, key="mls_bk_chapter",
+        format_func=lambda i: f"Kapitel {int(je_id[i]['number'])}: {je_id[i]['title'] or ''} · {_status(je_id[i])}")
+    c = je_id[kid]
+    if st.session_state.get("_mls_bk_msg"):
+        st.success(st.session_state.pop("_mls_bk_msg"))
+
+    k1, k2 = st.columns([1, 2])
+    titel = k1.text_input("Titel", value=c["title"] or "", key=f"mls_bk_t_{kid}", max_chars=160)
+    thema = k2.text_input("Thema", value=c["topic"] or "", key=f"mls_bk_th_{kid}")
+    voks = _mls_json_list(c["vocab_json"])
+    st.markdown(f"**Vokabeln** ({len(voks)}) – Zeilen direkt ändern, unten anfügen, "
+                "links markieren und mit Entf löschen")
+    df = st.data_editor(
+        pd.DataFrame(voks, columns=["target", "native", "article", "note"]).fillna(""),
+        num_rows="dynamic", use_container_width=True, key=f"mls_bk_v_{kid}",
+        height=min(900, 80 + 35 * max(8, len(voks))),
+        column_config={"target": st.column_config.TextColumn("Wort (Lernsprache)", width="large"),
+                       "native": st.column_config.TextColumn("Bedeutung", width="large"),
+                       "article": st.column_config.TextColumn("Artikel", width="small"),
+                       "note": st.column_config.TextColumn("Hinweis", width="medium")})
+    g1, g2 = st.columns(2)
+    with g1:
+        gram = st.text_area("Grammatikpunkte (einer je Zeile)",
+                            value="\n".join(str(g) for g in _mls_json_list(c["grammar_json"])),
+                            key=f"mls_bk_g_{kid}", height=220)
+    with g2:
+        st.markdown("**Aufgabenprofil** (so übt das Buch: Typ und Schwerpunkt, keine Buchsätze)")
+        dfe = st.data_editor(
+            pd.DataFrame(_mls_json_list(c["exercises_json"]),
+                         columns=["type", "focus", "count", "difficulty"]),
+            num_rows="dynamic", use_container_width=True, key=f"mls_bk_e_{kid}",
+            column_config={
+                "type": st.column_config.SelectboxColumn("Typ", options=list(_MLS_EX_TYPES), required=True),
+                "focus": st.column_config.TextColumn("Schwerpunkt", width="medium"),
+                "count": st.column_config.NumberColumn("Anzahl", min_value=0, step=1),
+                "difficulty": st.column_config.SelectboxColumn(
+                    "Schwierigkeit", options=["leicht", "mittel", "schwer"])})
+        st.caption("Typen: " + " · ".join(f"{k} = {v}" for k, v in _MLS_EX_TYPES.items()))
+
+    def _speichern(geprueft):
+        vocab, doppelt = _mls_clean_vocab(df.fillna("").to_dict("records"))
+        gl = [g.strip()[:200] for g in (gram or "").splitlines() if g.strip()]
+        exs = _mls_clean_exercises(dfe.fillna("").to_dict("records"))
+        jetzt = datetime.utcnow().replace(microsecond=0)
+        try:
+            with eng.begin() as conn:
+                conn.execute(text(
+                    "UPDATE mls.book_chapters SET title = :t, topic = :th, vocab_json = :v,"
+                    " grammar_json = :g, exercises_json = :e, updated_at = :now"
+                    + (", reviewed_at = :now" if geprueft else "") + " WHERE id = :i"),
+                    {"t": (titel or "").strip()[:160], "th": (thema or "").strip(),
+                     "v": json.dumps(vocab, ensure_ascii=False), "g": json.dumps(gl, ensure_ascii=False),
+                     "e": json.dumps(exs, ensure_ascii=False), "now": jetzt, "i": kid})
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Speichern fehlgeschlagen: {exc}")
+            return False
+        st.session_state["_mls_bk_msg"] = (
+            f"Kapitel {int(c['number'])} gespeichert: {len(vocab)} Vokabeln, {len(gl)} Grammatikpunkte, "
+            f"{len(exs)} Übungstypen" + (f" · {doppelt} doppelte Wörter entfernt" if doppelt else "")
+            + (" · als geprüft markiert" if geprueft else "") + ".")
+        return True
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button("💾 Speichern", key=f"mls_bk_s_{kid}", use_container_width=True):
+        if _speichern(False):
+            st.rerun()
+    if b2.button("✅ Speichern & als geprüft markieren", key=f"mls_bk_sp_{kid}", type="primary",
+                 use_container_width=True):
+        if _speichern(True):
+            st.rerun()
+    if b3.button("✅ Geprüft & nächstes Kapitel ➡️", key=f"mls_bk_sn_{kid}", use_container_width=True):
+        if _speichern(True):
+            pos = kid_liste.index(kid)
+            if pos + 1 < len(kid_liste):
+                st.session_state["_mls_bk_next"] = kid_liste[pos + 1]
+            st.rerun()
+    st.caption("Änderungen gelten in der App sofort für neue Lektionen und Vokabelrunden. Wörter, die "
+               "jemand schon geübt hat, bleiben in dessen persönlicher Vokabelliste in der alten "
+               "Schreibweise. Kapitel löschen geht hier bewusst nicht (Klassenarbeiten hängen daran).")
+
+
 def render_admin_mls():
     st.markdown("### 🗣️ MyLanguageSessions")
     st.caption("Eigener Dienst ([mylanguagesessions.onrender.com]"
                "(https://mylanguagesessions.onrender.com)), gleiche Neon-DB, "
-               "Schema `mls` — nur Lesen: wer hat was wie lange gemacht.")
+               "Schema `mls` — wer hat was wie lange gemacht, und eingelesene Bücher prüfen.")
+    _bereich = st.radio("Bereich", ["👥 Mitglieder & Lektionen", "📚 Bücher prüfen"],
+                        key="mls_admin_bereich", horizontal=True, label_visibility="collapsed")
+    if _bereich.startswith("📚"):
+        _mls_books_editor()
+        return
     # Buecher pflegen (24.11.): braucht den Claude-Prompt und die Kapitel-
     # Logik der MLS-App, darum DORT als Admin-Seite (Render-Env
     # MLS_ADMIN_USERS, Vorgabe = erster Name in MLS_USERS).
