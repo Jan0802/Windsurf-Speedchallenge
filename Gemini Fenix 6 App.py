@@ -18616,8 +18616,15 @@ def render_admin_mls():
             rows.append({
                 "Datum": str(r["started_at"])[:16], "Sprache": r["target_lang"],
                 "Niveau": r["level"], "Titel": titel,
-                "Weg": ("Kurs " + str(r["unit_id"])) if r["unit_id"] else
-                       ("Wiederholung" if r["mode"] == "repeat" else "Wunsch"),
+                # Weg genauer (29.11.): Lehrbuch und Kurzuebungen standen als
+                # "Kurs bk:12" bzw. "Wunsch" da - so sah man nicht, ob jemand
+                # fuer die Klassenarbeit lernt.
+                "Weg": ("Wiederholung" if r["mode"] == "repeat"
+                        else "Vokabeln üben" if r["mode"] == "vocab"
+                        else "Grammatik üben" if r["mode"] == "grammar"
+                        else "Lehrbuch" if str(r["unit_id"] or "").startswith("bk:")
+                        else "Entdecken" if str(r["unit_id"] or "").startswith("dc:")
+                        else ("Kurs " + str(r["unit_id"])) if r["unit_id"] else "Wunsch"),
                 "Übungen": f"{int(r['richtig'])}/{int(r['uebungen'])}",
                 "Gespräch": int(r["n_turns"] or 0), "Eindruck": est, "Dauer": dauer,
                 "Status": "ausgewertet" if r["finished_at"] else "offen",
@@ -18626,6 +18633,36 @@ def render_admin_mls():
             st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
         else:
             st.caption("Noch keine Lektionen.")
+        # Klassenarbeiten des Mitglieds (29.11.): geplant, Probe-Test, Note
+        try:
+            with get_engine().connect() as conn:
+                ka = conn.execute(text(
+                    "SELECT x.exam_date, x.lang, x.kind, x.title, x.done, x.last_score, x.last_n,"
+                    " x.last_at, x.created_at,"
+                    " (SELECT COUNT(*) FROM mls.sessions s WHERE s.user_id = x.user_id"
+                    "   AND s.target_lang = x.lang AND s.finished_at IS NOT NULL"
+                    "   AND s.started_at >= x.created_at AND s.unit_id LIKE 'bk:%') AS buchlektionen,"
+                    " (SELECT r.grade FROM mls.exam_results r WHERE r.exam_id = x.id"
+                    "   ORDER BY r.created_at DESC LIMIT 1) AS note"
+                    " FROM mls.exams x WHERE x.user_id = :u"
+                    " ORDER BY x.exam_date DESC LIMIT 20"), {"u": wahl["id"]}).mappings().all()
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"Klassenarbeiten nicht lesbar: {exc}")
+            ka = []
+        if ka:
+            st.markdown("**Klassenarbeiten**")
+            st.dataframe(pd.DataFrame([{
+                "Termin": str(r["exam_date"]), "Sprache": r["lang"], "Art": r["kind"],
+                "Stoff": r["title"] or "–",
+                "Geplant am": str(r["created_at"])[:10],
+                "Lehrbuch-Lektionen seitdem": int(r["buchlektionen"] or 0),
+                "Probe-Test": (f"{int(r['last_score'] or 0)}/{int(r['last_n'])} am {str(r['last_at'])[:10]}"
+                               if r["last_n"] else "–"),
+                "Note": r["note"] or "–",
+                "Status": "erledigt" if r["done"] else "offen",
+            } for r in ka]), hide_index=True, use_container_width=True)
+        else:
+            st.caption("Keine Klassenarbeit geplant.")
         # Stufen-Bilanz des Mitglieds (richtig je Übungsstufe)
         try:
             with get_engine().connect() as conn:
