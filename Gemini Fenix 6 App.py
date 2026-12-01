@@ -18695,6 +18695,57 @@ def _mls_books_editor():
                "Schreibweise. Kapitel löschen geht hier bewusst nicht (Klassenarbeiten hängen daran).")
 
 
+# Echte Lernzeit (Jan 01.12.2026: "144 Minuten, aber nur 23 Übungen - ich
+# brauche die reale Lernzeit, nicht die Zeit, in der die App geöffnet ist").
+# Start-bis-Auswertung zaehlt jede Pause mit (geparkte Lektion, Abendessen).
+# Hier zaehlt nur, was zwischen zwei Aktionen liegt (Lektionsstart, jede
+# beantwortete Uebung, jede Gespraechsnachricht, Auswertung): Luecken bis
+# _MLS_LUECKE_S voll, laengere pauschal mit _MLS_PAUSE_S (kurz nachgedacht,
+# dann weg).
+_MLS_LUECKE_S = 300
+_MLS_PAUSE_S = 60
+
+
+def _mls_aktiv_minuten(zeiten):
+    """Zeitpunkte einer Lektion -> aktive Minuten (float)."""
+    z = sorted(x for x in zeiten if x is not None)
+    sek = 0.0
+    for a, b in zip(z, z[1:]):
+        d = (b - a).total_seconds()
+        sek += d if d <= _MLS_LUECKE_S else _MLS_PAUSE_S
+    return sek / 60.0
+
+
+def _mls_berlin_tag(ts):
+    """UTC-Zeitstempel der mls-Tabellen -> Kalendertag in Deutschland."""
+    if ts is None:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import timezone as _tz
+        return ts.replace(tzinfo=_tz.utc).astimezone(ZoneInfo("Europe/Berlin")).date()
+    except Exception:  # noqa: BLE001 - ohne tzdata: Winterzeit
+        return (ts + timedelta(hours=1)).date()
+
+
+def _mls_aktiv_laden(conn):
+    """-> {session_id: {"user", "start", "min", "uebungen"}} fuer alle Lektionen."""
+    out, zeiten = {}, {}
+    for r in conn.execute(text("SELECT id, user_id, started_at, finished_at FROM mls.sessions")).mappings():
+        out[r["id"]] = {"user": r["user_id"], "start": r["started_at"], "min": 0.0, "uebungen": 0}
+        zeiten[r["id"]] = [r["started_at"], r["finished_at"]]
+    for r in conn.execute(text("SELECT session_id, created_at FROM mls.exercise_results")).mappings():
+        if r["session_id"] in out:
+            zeiten[r["session_id"]].append(r["created_at"])
+            out[r["session_id"]]["uebungen"] += 1
+    for r in conn.execute(text("SELECT session_id, created_at FROM mls.messages")).mappings():
+        if r["session_id"] in out:
+            zeiten[r["session_id"]].append(r["created_at"])
+    for sid_, z in zeiten.items():
+        out[sid_]["min"] = _mls_aktiv_minuten(z)
+    return out
+
+
 def render_admin_mls():
     st.markdown("### 🗣️ MyLanguageSessions")
     st.caption("Eigener Dienst ([mylanguagesessions.onrender.com]"
@@ -18731,13 +18782,21 @@ def render_admin_mls():
                 " (SELECT COALESCE(SUM(cost_usd), 0) FROM mls.usage_log"
                 "  WHERE day >= TO_CHAR(NOW() - INTERVAL '30 days', 'YYYY-MM-DD')) AS k30"
             )).mappings().first()
+        _aktiv = {}
+        try:
+            with get_engine().connect() as conn:
+                _aktiv = _mls_aktiv_laden(conn)
+        except Exception as exc:  # noqa: BLE001
+            st.caption(f"Aktive Lernzeit nicht berechenbar: {exc}")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("👥 Mitglieder", int(kz["mitglieder"]))
         c2.metric("📚 Lektionen", int(kz["lektionen"]),
                   f"+{kz['l30']} in 30 Tagen", delta_color="off")
-        c3.metric("⏱️ Lernzeit", f"{float(kz['minuten']) / 60:.1f} h",
-                  help=f"{int(kz['fertig'])} ausgewertete Lektionen (Start bis Auswertung, "
-                       "Ausreißer über 3 h ausgeschlossen)")
+        c3.metric("⏱️ Lernzeit (aktiv)", f"{sum(v['min'] for v in _aktiv.values()) / 60:.1f} h",
+                  help="Echte Lernzeit: Zeit zwischen zwei Aktionen (Übung beantwortet, Nachricht im "
+                       "Gespräch). Pausen über 5 Minuten zählen nur mit 1 Minute. Zum Vergleich "
+                       f"Start bis Auswertung: {float(kz['minuten']) / 60:.1f} h "
+                       f"({int(kz['fertig'])} ausgewertete Lektionen).")
         c4.metric("💸 KI-Kosten", f"{float(kz['kosten']):.2f} $",
                   f"{float(kz['k30']):.2f} $ in 30 Tagen", delta_color="off")
     except Exception as exc:  # noqa: BLE001
@@ -18784,17 +18843,31 @@ def render_admin_mls():
     except Exception as exc:  # noqa: BLE001
         st.warning(f"Mitgliederliste nicht lesbar: {exc}")
     if mg:
+        # je Mitglied: aktive Minuten gesamt und heute (deutscher Kalendertag)
+        _heute = _mls_berlin_tag(datetime.utcnow())
+        _je = {}
+        for _v in _aktiv.values():
+            _d = _je.setdefault(_v["user"], {"min": 0.0, "h_min": 0.0, "h_ueb": 0})
+            _d["min"] += _v["min"]
+            if _mls_berlin_tag(_v["start"]) == _heute:
+                _d["h_min"] += _v["min"]
+                _d["h_ueb"] += _v["uebungen"]
         st.dataframe(pd.DataFrame([{
             "Name": r["name"],
             "Profil": _mls_profile_kurz(r["profile_json"]),
             "Niveau": r["niveaus"] or (r["level"] or "–"),
             "Lektionen": int(r["lektionen"]),
             "Ausgewertet": int(r["fertig"]),
-            "Minuten": int(round(float(r["minuten"] or 0))),
+            "Aktiv min": int(round(_je.get(r["id"], {}).get("min", 0))),
+            "Heute min": int(round(_je.get(r["id"], {}).get("h_min", 0))),
+            "Heute Übungen": int(_je.get(r["id"], {}).get("h_ueb", 0)),
+            "Geöffnet min": int(round(float(r["minuten"] or 0))),
             "Kosten $": round(float(r["kosten"] or 0), 2),
             "Letzte": str(r["letzte"])[:16] if r["letzte"] else "–",
             "Seit": str(r["seit"])[:10],
         } for r in mg]), hide_index=True, use_container_width=True)
+        st.caption("**Aktiv** = echte Lernzeit (Zeit zwischen zwei Aktionen; Pausen über 5 Minuten zählen "
+                   "nur mit 1 Minute). **Geöffnet** = Start bis Auswertung, also mit allen Pausen.")
 
         # --- Lektionen eines Mitglieds -------------------------------------
         wahl = st.selectbox("Mitglied", mg, format_func=lambda r: r["name"],
@@ -18832,14 +18905,20 @@ def render_admin_mls():
                 # Weg genauer (29.11.): Lehrbuch und Kurzuebungen standen als
                 # "Kurs bk:12" bzw. "Wunsch" da - so sah man nicht, ob jemand
                 # fuer die Klassenarbeit lernt.
+                # 01.12.: Themen der Lehrerin (Klassenarbeit ohne Buch) liefen
+                # als "Wunsch" - der Wunschtext beginnt mit 🎯 (mls exam.TOPIC_MARK).
                 "Weg": ("Wiederholung" if r["mode"] == "repeat"
                         else "Vokabeln üben" if r["mode"] == "vocab"
                         else "Grammatik üben" if r["mode"] == "grammar"
+                        else "Klassenarbeit (Thema)" if str(r["wish"] or "").startswith("🎯")
+                        else "Vertiefen" if r["mode"] == "deepen"
                         else "Lehrbuch" if str(r["unit_id"] or "").startswith("bk:")
                         else "Entdecken" if str(r["unit_id"] or "").startswith("dc:")
                         else ("Kurs " + str(r["unit_id"])) if r["unit_id"] else "Wunsch"),
                 "Übungen": f"{int(r['richtig'])}/{int(r['uebungen'])}",
-                "Gespräch": int(r["n_turns"] or 0), "Eindruck": est, "Dauer": dauer,
+                "Gespräch": int(r["n_turns"] or 0), "Eindruck": est,
+                "Aktiv": f"{_aktiv[r['id']]['min']:.0f} min" if r["id"] in _aktiv else "–",
+                "Geöffnet": dauer,
                 "Status": "ausgewertet" if r["finished_at"] else "offen",
             })
         if rows:
@@ -18854,7 +18933,8 @@ def render_admin_mls():
                     " x.last_at, x.created_at,"
                     " (SELECT COUNT(*) FROM mls.sessions s WHERE s.user_id = x.user_id"
                     "   AND s.target_lang = x.lang AND s.finished_at IS NOT NULL"
-                    "   AND s.started_at >= x.created_at AND s.unit_id LIKE 'bk:%') AS buchlektionen,"
+                    "   AND s.started_at >= x.created_at"
+                    "   AND (s.unit_id LIKE 'bk:%' OR s.wish LIKE '🎯%')) AS buchlektionen,"
                     " (SELECT r.grade FROM mls.exam_results r WHERE r.exam_id = x.id"
                     "   ORDER BY r.created_at DESC LIMIT 1) AS note"
                     " FROM mls.exams x WHERE x.user_id = :u"
@@ -18868,7 +18948,7 @@ def render_admin_mls():
                 "Termin": str(r["exam_date"]), "Sprache": r["lang"], "Art": r["kind"],
                 "Stoff": r["title"] or "–",
                 "Geplant am": str(r["created_at"])[:10],
-                "Lehrbuch-Lektionen seitdem": int(r["buchlektionen"] or 0),
+                "Lektionen dafür seitdem": int(r["buchlektionen"] or 0),
                 "Probe-Test": (f"{int(r['last_score'] or 0)}/{int(r['last_n'])} am {str(r['last_at'])[:10]}"
                                if r["last_n"] else "–"),
                 "Note": r["note"] or "–",
