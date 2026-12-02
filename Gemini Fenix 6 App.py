@@ -17413,6 +17413,52 @@ def garmin_inbox_verarbeiten(limit=10):
     return "garmin_inbox: " + (" | ".join(out) if out else "nichts zu tun")
 
 
+# Garmin-Inbox OHNE Cron (02.12.2026). Der Cron auf ?garmin_inbox=1 hat nie
+# etwas verarbeitet: ein einfacher GET fuehrt Streamlit-Code nicht aus (gemessen
+# am 11.10. beim ?warm-Cron, siehe dort) - und ein Takt von 5 Minuten haette die
+# Datenbank ausserdem rund um die Uhr wach gehalten (Neon rechnet nach Wachzeit).
+# Darum arbeitet die App die Inbox selbst ab, sobald jemand sie oeffnet: dann
+# ist die Datenbank ohnehin wach, und die Fahrt ist da, wenn man hinschaut.
+# Hoechstens alle _GARMIN_INBOX_TAKT_S je Prozess; ohne neue Zeilen kostet es
+# eine einzige kleine Abfrage.
+_GARMIN_INBOX_TAKT_S = 180
+
+
+@st.cache_resource(show_spinner=False)
+def _garmin_inbox_merker():
+    """Prozessweit (cache_resource): das Skript laeuft bei jedem Klick neu, eine
+    Modulvariable waere jedes Mal wieder leer - und der Takt wirkungslos."""
+    return {"zuletzt": 0.0, "laeuft": False}
+
+
+def _garmin_inbox_bei_bedarf(jetzt=None):
+    """-> Ergebnistext, wenn etwas verarbeitet wurde, sonst None. Wirft nie."""
+    import time as _time
+    jetzt = _time.time() if jetzt is None else jetzt
+    st_ = _garmin_inbox_merker()
+    if st_["laeuft"] or jetzt - st_["zuletzt"] < _GARMIN_INBOX_TAKT_S:
+        return None
+    st_["zuletzt"], st_["laeuft"] = jetzt, True
+    try:
+        from sqlalchemy import text as _sqtext
+        with get_engine().connect() as conn:
+            neu = conn.execute(_sqtext(
+                "SELECT 1 FROM garmin_inbox WHERE status='new'"
+                " AND username NOT LIKE '%:%' LIMIT 1")).first()
+        if not neu:
+            return None
+        # wenige je Durchlauf: der Besucher wartet darauf; der Rest folgt im naechsten Takt
+        out = garmin_inbox_verarbeiten(limit=3)
+        st_["zuletzt"] = 0.0 if out.count("#") >= 3 else jetzt      # volle Ladung: gleich weiter
+        print(f"[garmin_inbox] {out[:300]}", flush=True)
+        return out
+    except Exception as exc:  # noqa: BLE001 - darf die Seite nie stoeren
+        print(f"[garmin_inbox] bei Bedarf fehlgeschlagen: {type(exc).__name__}", flush=True)
+        return None
+    finally:
+        st_["laeuft"] = False
+
+
 def _render_garmin_connect(user):
     """Garmin verbinden/trennen + Status (Import laeuft automatisch per
     Push - kein Sync-Knopf noetig)."""
@@ -21606,6 +21652,11 @@ if st.query_params.get("state", "").startswith("strava") and "code" in st.query_
 # Alles bis hier ist VORSPANN: Importe, CSS, Tabellendefinitionen, die rund
 # 19 000 Zeilen Funktionsdefinitionen. Das laeuft bei JEDEM Klick neu.
 _dbperf_marke("Vorspann")
+
+# Per Garmin-Push eingegangene Fahrten einsortieren (hoechstens alle paar
+# Minuten, siehe _garmin_inbox_bei_bedarf) - vor dem Laden der Ranglisten,
+# damit die neue Fahrt in diesem Durchlauf schon dabei ist.
+_garmin_inbox_bei_bedarf()
 
 # Aktiver Sport (aus ?sport=). Standard: Windsurf.
 sport = active_sport()
