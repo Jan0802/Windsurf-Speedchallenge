@@ -18741,6 +18741,114 @@ def _mls_books_editor():
                "Schreibweise. Kapitel löschen geht hier bewusst nicht (Klassenarbeiten hängen daran).")
 
 
+# Grammatik-Heft pruefen (Jan 02.12.2026): MLS legt je festem Grammatikthema
+# EINE gemeinsame Erklaerung an (Regel, Beispiele, typischer Fehler), die alle
+# Lernenden vor der Uebung und im Heft sehen. Sie stammt vom Modell - hier
+# wird sie gelesen, korrigiert und abgehakt. Ein geloeschter Eintrag entsteht
+# bei der naechsten Uebung zu dem Thema neu.
+def _mls_heft_beispiele(records):
+    """Tabellenzeilen -> saubere Beispielliste [{target, native}] (hoechstens 6)."""
+    out = []
+    for r in records or []:
+        tg = " ".join(str((r or {}).get("target") or "").split())[:160]
+        if not tg or tg.lower() == "nan":
+            continue
+        nat = " ".join(str((r or {}).get("native") or "").split())[:160]
+        out.append({"target": tg, "native": "" if nat.lower() == "nan" else nat})
+    return out[:6]
+
+
+def _mls_heft_fehler(wrong, right, why):
+    """Drei Felder -> {wrong, right, why} oder {} (ohne falsch UND richtig kein Kasten)."""
+    w, r_ = " ".join(str(wrong or "").split())[:160], " ".join(str(right or "").split())[:160]
+    if not w or not r_:
+        return {}
+    return {"wrong": w, "right": r_, "why": " ".join(str(why or "").split())[:240]}
+
+
+def _mls_heft_editor():
+    st.caption("Gemeinsames Grammatik-Heft: eine Erklärung je Thema, Lernsprache, Muttersprache und "
+               "Niveauband (A/B/C). Alle Lernenden sehen sie vor der Übung und im Heft. Ungeprüfte "
+               "Einträge werden trotzdem gezeigt; hier lesen, korrigieren, abhaken.")
+    try:
+        with get_engine().connect() as conn:
+            rows = conn.execute(text(
+                "SELECT id, lang, native, band, point, rule, examples_json, mistake_json,"
+                " created_at, reviewed_at FROM mls.grammar_notes"
+                " ORDER BY (reviewed_at IS NOT NULL), lang, band, point")).mappings().all()
+    except Exception:  # noqa: BLE001 - Tabelle entsteht erst mit dem MLS-Start nach dem Update
+        st.info("Noch kein Grammatik-Heft – die Tabelle entsteht, sobald MLS nach dem Update gestartet ist.")
+        return
+    if not rows:
+        st.info("Noch keine Einträge. Sie entstehen, sobald jemand ein festes Grammatikthema übt.")
+        return
+    if st.session_state.get("_mls_heft_msg"):
+        st.success(st.session_state.pop("_mls_heft_msg"))
+    offen = sum(1 for r in rows if not r["reviewed_at"])
+    st.markdown(f"**{len(rows)} Einträge**, davon **{offen} ungeprüft**")
+    st.dataframe(pd.DataFrame([{
+        "Geprüft": "✅" if r["reviewed_at"] else "–", "Sprache": r["lang"], "Erklärt auf": r["native"],
+        "Niveau": r["band"], "Thema": r["point"], "Regel": (r["rule"] or "")[:90],
+        "Angelegt": str(r["created_at"])[:10],
+    } for r in rows]), hide_index=True, use_container_width=True)
+    ids = [r["id"] for r in rows]
+    nach = {r["id"]: r for r in rows}
+    wahl = st.selectbox(
+        "Eintrag bearbeiten", ids, key="mls_heft_wahl",
+        format_func=lambda i: ("✅ " if nach[i]["reviewed_at"] else "▫️ ")
+        + f"{nach[i]['lang']}/{nach[i]['native']}/{nach[i]['band']} · {nach[i]['point']}")
+    r = nach.get(wahl) or rows[0]
+    bsp = [b for b in _mls_json_list(r["examples_json"]) if isinstance(b, dict)]
+    try:
+        feh = json.loads(r["mistake_json"] or "{}")
+        feh = feh if isinstance(feh, dict) else {}
+    except (TypeError, ValueError):
+        feh = {}
+    with st.form(f"mls_heft_form_{r['id']}"):
+        regel = st.text_area("Regel (ein bis drei Sätze, in der Muttersprache)", value=r["rule"] or "", height=130)
+        st.caption("Beispiele: links der Satz in der Lernsprache (die entscheidende Stelle zwischen "
+                   "**Sternchen**), rechts die Übersetzung.")
+        df = st.data_editor(pd.DataFrame(bsp or [{"target": "", "native": ""}], columns=["target", "native"]),
+                            num_rows="dynamic", use_container_width=True, hide_index=True,
+                            key=f"mls_heft_bsp_{r['id']}")
+        st.markdown("**Typischer Fehler**")
+        c1, c2 = st.columns(2)
+        falsch = c1.text_input("Falsch", value=feh.get("wrong", ""))
+        richtig = c2.text_input("Richtig", value=feh.get("right", ""))
+        warum = st.text_input("Warum (ein Satz)", value=feh.get("why", ""))
+        gepr = st.checkbox("Geprüft", value=bool(r["reviewed_at"]))
+        speichern = st.form_submit_button("💾 Speichern", type="primary")
+    if speichern:
+        jetzt = datetime.utcnow()
+        try:
+            with get_engine().begin() as conn:
+                conn.execute(text(
+                    "UPDATE mls.grammar_notes SET rule = :r, examples_json = :e, mistake_json = :m,"
+                    " updated_at = :ts, reviewed_at = :rv WHERE id = :i"),
+                    {"r": " ".join(str(regel or "").split())[:600],
+                     "e": json.dumps(_mls_heft_beispiele(df.fillna("").to_dict("records")), ensure_ascii=False),
+                     "m": json.dumps(_mls_heft_fehler(falsch, richtig, warum), ensure_ascii=False),
+                     "ts": jetzt, "rv": jetzt if gepr else None, "i": r["id"]})
+            st.session_state["_mls_heft_msg"] = f"„{r['point']}“ gespeichert" + (" und als geprüft markiert." if gepr else ".")
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Speichern fehlgeschlagen: {exc}")
+        else:
+            st.rerun()
+    with st.expander("🗑️ Eintrag löschen"):
+        st.caption("Der Eintrag verschwindet aus dem Heft und wird bei der nächsten Übung zu diesem Thema "
+                   "vom Modell neu geschrieben.")
+        if st.checkbox("Ja, wirklich löschen", key=f"mls_heft_delok_{r['id']}") and st.button(
+                "Löschen", key=f"mls_heft_del_{r['id']}"):
+            try:
+                with get_engine().begin() as conn:
+                    conn.execute(text("DELETE FROM mls.grammar_notes WHERE id = :i"), {"i": r["id"]})
+                st.session_state["_mls_heft_msg"] = f"„{r['point']}“ gelöscht."
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Löschen fehlgeschlagen: {exc}")
+            else:
+                st.rerun()
+
+
 # Echte Lernzeit (Jan 01.12.2026: "144 Minuten, aber nur 23 Übungen - ich
 # brauche die reale Lernzeit, nicht die Zeit, in der die App geöffnet ist").
 # Start-bis-Auswertung zaehlt jede Pause mit (geparkte Lektion, Abendessen).
@@ -18797,10 +18905,13 @@ def render_admin_mls():
     st.caption("Eigener Dienst ([mylanguagesessions.onrender.com]"
                "(https://mylanguagesessions.onrender.com)), gleiche Neon-DB, "
                "Schema `mls` — wer hat was wie lange gemacht, und eingelesene Bücher prüfen.")
-    _bereich = st.radio("Bereich", ["👥 Mitglieder & Lektionen", "📚 Bücher prüfen"],
+    _bereich = st.radio("Bereich", ["👥 Mitglieder & Lektionen", "📚 Bücher prüfen", "📖 Grammatik-Heft"],
                         key="mls_admin_bereich", horizontal=True, label_visibility="collapsed")
     if _bereich.startswith("📚"):
         _mls_books_editor()
+        return
+    if _bereich.startswith("📖"):
+        _mls_heft_editor()
         return
     # Buecher pflegen (24.11.): braucht den Claude-Prompt und die Kapitel-
     # Logik der MLS-App, darum DORT als Admin-Seite (Render-Env
