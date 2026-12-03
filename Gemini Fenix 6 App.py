@@ -1614,6 +1614,47 @@ def ensure_watch_columns():
 
 # ---- Sessions ----
 
+# Oeffentliche Spot-Seite sofort auffrischen (03.12.2026). Der Ingest baut die
+# Spot-Seiten nur noch einmal am Tag vor (damit Crawler die Datenbank nicht wach
+# halten). Wer aber hochlaedt, soll seinen Rekord dort gleich sehen: nach jedem
+# Speichern meldet die App dem Ingest den Spot, der baut dessen Seiten neu. Im
+# Hintergrund, mit kurzem Timeout, wirft nie - ein Upload darf daran nie haengen.
+_SPOT_PING = {}          # spot -> Zeit des letzten Pings (Serien-Importe: nicht x-mal je Spot)
+
+
+def _spot_seite_auffrischen(spot, _oeffnen=None):
+    spot = str(spot or "").strip()
+    if not spot:
+        return False
+    import threading as _th
+    import time as _tm
+    jetzt = _tm.time()
+    if jetzt - _SPOT_PING.get(spot, 0) < 30:
+        return False
+    _SPOT_PING[spot] = jetzt
+    try:
+        key = _secret("SEED_KEY", "").strip()
+    except Exception:  # noqa: BLE001
+        key = ""
+    if not key:
+        return False
+    base = globals().get("GARMIN_INGEST_BASE") or "https://spots.mywatersessions.com"
+    url = f"{base}/spot_refresh?" + urlencode({"key": key, "spot": spot})
+
+    def _los():
+        try:
+            if _oeffnen is not None:
+                _oeffnen(url)
+            else:
+                with urlopen(Request(url, headers={"User-Agent": "MyWaterSessions/1.0"}), timeout=6) as r:
+                    r.read()
+        except Exception:  # noqa: BLE001 - nur Komfort; der Tageslauf holt es nach
+            pass
+
+    _th.Thread(target=_los, daemon=True).start()
+    return True
+
+
 def save_session(entry):
     # _py: numpy-Typen -> natives Python (Postgres kann numpy nicht binden)
     values = {k: _py(entry.get(k)) for k in SESSION_FIELDS if k in entry}
@@ -1622,6 +1663,7 @@ def save_session(entry):
         conn.execute(insert(sessions_table).values(**values))
 
     clear_data_caches()
+    _spot_seite_auffrischen(values.get("surfspot"))
 
 
 def update_session(session_id, fields):
@@ -1637,6 +1679,7 @@ def update_session(session_id, fields):
             .values(**clean)
         )
     clear_data_caches()
+    _spot_seite_auffrischen(clean.get("surfspot"))      # Spot nachgetragen/geaendert
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=8)
