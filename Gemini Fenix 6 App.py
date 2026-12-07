@@ -22983,7 +22983,7 @@ def _pending_card(rows):
     def _zelle(wert, label):
         zellen.append(
             "<div style='min-width:5.2rem;'>"
-            f"<div style='font-size:1.45rem;font-weight:800;line-height:1.15;'>{wert}</div>"
+            f"<div style='font-size:1.9rem;font-weight:800;line-height:1.15;'>{wert}</div>"
             f"<div style='font-size:.72rem;letter-spacing:.06em;opacity:.7;'>{label}</div></div>")
 
     v1 = _num_or_none(s.get("speed_1s_kmh"))
@@ -23009,7 +23009,7 @@ def _pending_card(rows):
         escape(str(s.get("date") or "")[:10])) if x)
     rang = _pending_rank(s)
     if rang and rang[1] >= 2:
-        platz = (f"<div style='margin-top:.7rem;font-size:1.05rem;'>🏁 You'd be "
+        platz = (f"<div style='margin-top:.8rem;font-size:1.25rem;'>🏁 You'd be "
                  f"<b style='color:#2bd4d9;'>#{rang[0]} of {rang[1]}</b> riders at "
                  f"<b>{escape(str(s.get('spot')))}</b> (top speed).</div>")
     elif rang:
@@ -23023,7 +23023,8 @@ def _pending_card(rows):
             if len(rows) > 1 else "")
     st.markdown(
         "<div style='border:1px solid rgba(43,212,217,.55);border-radius:14px;"
-        "padding:1rem 1.1rem;margin:.4rem 0 .8rem;background:rgba(43,212,217,.07);'>"
+        "padding:1.1rem 1.3rem;margin:.4rem auto .8rem;max-width:640px;"
+        "background:rgba(43,212,217,.07);'>"
         f"<div style='font-size:.75rem;letter-spacing:.08em;color:#2bd4d9;font-weight:700;'>"
         f"YOUR SESSION · {kopf}</div>"
         "<div style='display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.6rem;'>"
@@ -23082,9 +23083,13 @@ def _watch_code_entry():
     code = st.session_state.get("_pair_code")
     rows = st.session_state.get("_pair_rows") or []
     if code and rows:
-        _pending_card(rows)
-        st.success("**Keep it — create a free account below.** This session moves into "
-                   "your account automatically, and your watch is connected from then on.")
+        # Mittig und schmal: Auf dem Desktop zog sich die Karte sonst ueber die
+        # ganze Breite, die Zahlen verloren sich links (Jans Screenshot 07.12.).
+        _mitte = st.columns([1, 3, 1])[1]
+        with _mitte:
+            _pending_card(rows)
+            st.success("**Keep it — create a free account below.** This session moves into "
+                       "your account automatically, and your watch is connected from then on.")
         return
     with st.form("watch_code_form"):
         st.markdown("**⌚ Got a code on your watch?** See the session you just "
