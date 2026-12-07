@@ -22902,7 +22902,7 @@ def _pending_rows(code):
     try:
         with get_engine().connect() as conn:
             rows = conn.execute(
-                text("SELECT summary FROM pending_sessions WHERE code = :c "
+                text("SELECT summary, id FROM pending_sessions WHERE code = :c "
                      "ORDER BY session_date DESC, id DESC LIMIT 10"),
                 {"c": code}).fetchall()
     except Exception:  # noqa: BLE001
@@ -22912,10 +22912,44 @@ def _pending_rows(code):
         try:
             d = json.loads(r[0] or "{}")
             if isinstance(d, dict):
+                d["_id"] = int(r[1])
                 out.append(d)
         except Exception:  # noqa: BLE001
             continue
+    # Die Spur der Session, die die Karte zeigt (die schnellste), fuer die echte
+    # Landkarte. Nur diese eine: Ein Upload kann einige hundert kB gross sein.
+    if out:
+        best = max(out, key=lambda r: _num_or_none(r.get("speed_1s_kmh")) or 0)
+        best["_track"] = _pending_track(best["_id"])
     return out
+
+
+def _pending_track(row_id):
+    """Spur einer aufgehobenen Session als [[lat, lon], ...] in Grad (max. ~600 Punkte).
+
+    Die Uhr sendet flach [lat1E5, lon1E5, lat2E5, ...]; als Rueckfall Paare. Wer
+    den Code hat, ist praktisch der Fahrer (er steht nur auf dessen Uhr) - darum
+    darf er hier sehen, wo er gefahren ist. Oeffentlich wird die Spur nirgends."""
+    try:
+        with get_engine().connect() as conn:
+            roh = conn.execute(text("SELECT payload FROM pending_sessions WHERE id = :i"),
+                               {"i": int(row_id)}).scalar()
+        track = (json.loads(roh or "{}") or {}).get("track") or []
+        pts = []
+        if all(isinstance(v, (int, float)) for v in track):
+            pts = [[track[i] / 100000.0, track[i + 1] / 100000.0]
+                   for i in range(0, len(track) - 1, 2)]
+        else:
+            pts = [[p[0] / 100000.0, p[1] / 100000.0] for p in track
+                   if isinstance(p, (list, tuple)) and len(p) >= 2
+                   and p[0] is not None and p[1] is not None]
+        pts = [p for p in pts if -90 <= p[0] <= 90 and -180 <= p[1] <= 180
+               and (abs(p[0]) > 0.001 or abs(p[1]) > 0.001)]
+        if len(pts) > 600:
+            pts = pts[::max(1, len(pts) // 600)]
+        return pts if len(pts) >= 2 else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _pending_count(code):
@@ -23018,20 +23052,31 @@ def _pending_card(rows):
                  f"<b>{escape(str(s.get('spot')))}</b>.</div>")
     else:
         platz = ""
+    # Echte Karte mit der Spur (wie in My Results); ohne Spur bleibt die Form-Zeichnung.
+    karte, karte_h = "", 0
+    try:
+        if s.get("_track"):
+            karte, karte_h = _track_map_html(s["_track"], dau or len(s["_track"]))
+    except Exception:  # noqa: BLE001 - die Karte darf die Vorschau nie reissen
+        karte, karte_h = "", 0
     mehr = (f"<div style='margin-top:.35rem;opacity:.75;font-size:.85rem;'>+ {len(rows) - 1} more "
             f"session{'s' if len(rows) > 2 else ''} waiting from this watch.</div>"
             if len(rows) > 1 else "")
     st.markdown(
         "<div style='border:1px solid rgba(43,212,217,.55);border-radius:14px;"
-        "padding:1.1rem 1.3rem;margin:.4rem auto .8rem;max-width:640px;"
+        "padding:1.1rem 1.3rem;margin:.4rem 0 .8rem;"
         "background:rgba(43,212,217,.07);'>"
         f"<div style='font-size:.75rem;letter-spacing:.08em;color:#2bd4d9;font-weight:700;'>"
         f"YOUR SESSION · {kopf}</div>"
         "<div style='display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.6rem;'>"
         f"<div style='display:flex;gap:1.1rem;flex-wrap:wrap;flex:1 1 14rem;'>{''.join(zellen)}</div>"
-        f"<div style='flex:0 0 auto;'>{_pending_shape_svg(s.get('shape'))}</div></div>"
+        f"<div style='flex:0 0 auto;'>{'' if karte else _pending_shape_svg(s.get('shape'))}</div></div>"
         f"{platz}{mehr}</div>",
         unsafe_allow_html=True)
+    if karte:
+        components.html(karte, height=karte_h, scrolling=False)
+        st.caption("Your track · line colour = speed · only you see this map (via your "
+                   "watch code) — it is never shown publicly.")
 
 
 def _pending_claim(code):
