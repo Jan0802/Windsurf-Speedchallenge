@@ -17556,6 +17556,7 @@ def _render_connect_watch(user):
                 ok, msg = admin_set_device_token(uid, code)
                 if ok:
                     st.session_state[_tok_key] = code
+                    _pending_auto_claim(user, force=True)   # Aufgehobenes sofort holen
                     st.success("Watch connected – now tap Resend on the watch.")
                     st.rerun()
                 else:
@@ -22872,12 +22873,270 @@ if st.query_params.get("seite") == "guide":
     st.stop()
 
 
+# ---------------------------------------------------------------------------
+# "Erst zeigen, dann Konto" (07.12.2026)
+#
+# Weit mehr Uhren als Konten: Die Uhr schickt Leute ohne Konto mit "Connect
+# watch ... your code" hierher, und bisher stand hier nur ein Login - eine
+# Aufgabe ohne sichtbare Belohnung. Der Ingest hebt die abgewiesene Session
+# jetzt unter dem Code auf (Tabelle pending_sessions). Hier wird sie nach
+# Eingabe des Codes OHNE Login gezeigt (Kennzahlen, Form der Spur, Platz am
+# Spot); mit dem Konto wandert sie hinein (Ingest /pending_claim).
+#
+# Die Vorschau zeigt nur, was der Ingest in `summary` gelegt hat: keine
+# Koordinaten, keinen Namen. Wer einen Code raet, sieht Zahlen ohne Person.
+# ---------------------------------------------------------------------------
+_PAIR_ALPHABET = set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+_PAIR_VERSUCHE = 12            # Code-Abfragen je Browser-Sitzung
+
+
+def _pair_code(raw):
+    """Eingabe -> Kopplungs-Code der Uhr (6 Zeichen aus deren Alphabet), sonst None."""
+    c = "".join(ch for ch in str(raw or "").upper() if ch.isalnum())
+    return c if len(c) == 6 and all(ch in _PAIR_ALPHABET for ch in c) else None
+
+
+def _pending_rows(code):
+    """Aufgehobene Sessions zu einem Code (Zusammenfassungen, neueste zuerst).
+    Leer bei jedem Fehler - auch, solange der Ingest die Tabelle nicht angelegt hat."""
+    try:
+        with get_engine().connect() as conn:
+            rows = conn.execute(
+                text("SELECT summary FROM pending_sessions WHERE code = :c "
+                     "ORDER BY session_date DESC, id DESC LIMIT 10"),
+                {"c": code}).fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for r in rows:
+        try:
+            d = json.loads(r[0] or "{}")
+            if isinstance(d, dict):
+                out.append(d)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _pending_count(code):
+    try:
+        with get_engine().connect() as conn:
+            return int(conn.execute(
+                text("SELECT COUNT(*) FROM pending_sessions WHERE code = :c"),
+                {"c": code}).scalar() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _pending_rank(s):
+    """(Platz, Fahrer am Spot inkl. dieser Session) nach Top-Speed - oder None.
+
+    Nur fuer die Speed-Sportarten und nur mit bekanntem Spot. Gezaehlt wird wie
+    in der Rangliste: bester Wert je Fahrer, ohne klar Unplausibles (Trust 0,
+    ueber 130 km/h)."""
+    sport = (s.get("sport") or "windsurf").strip().lower() or "windsurf"
+    spot = (s.get("spot") or "").strip()
+    v = _num_or_none(s.get("speed_1s_kmh"))
+    if not spot or not v or v <= 0 or v > 130 or sport in ("sup", "surf"):
+        return None
+    try:
+        with get_engine().connect() as conn:
+            row = conn.execute(text(
+                "SELECT COUNT(*) AS m, SUM(CASE WHEN best > :v THEN 1 ELSE 0 END) AS b FROM ("
+                " SELECT name, MAX(speed_1s_kmh) AS best FROM sessions"
+                " WHERE surfspot = :spot AND COALESCE(NULLIF(sport, ''), 'windsurf') = :sport"
+                " AND speed_1s_kmh > 0 AND speed_1s_kmh <= 130"
+                " AND COALESCE(trust_score, 100) > 0 GROUP BY name) t"),
+                {"v": float(v), "spot": spot, "sport": sport}).first()
+    except Exception:  # noqa: BLE001
+        return None
+    if not row:
+        return None
+    return int(row[1] or 0) + 1, int(row[0] or 0) + 1
+
+
+def _pending_shape_svg(shape):
+    """Die Spur als Form (0..1, ohne Ort) - kleine Zeichnung neben den Zahlen."""
+    try:
+        pts = [(float(a), float(b)) for a, b in (shape or [])]
+    except Exception:  # noqa: BLE001
+        return ""
+    if len(pts) < 3:
+        return ""
+    w = max(p[0] for p in pts) or 1.0
+    h = max(p[1] for p in pts) or 1.0
+    k = 100.0 / max(w, h)
+    ox, oy = (110 - w * k) / 2, (110 - h * k) / 2
+    d = " ".join(f"{ox + x * k:.1f},{oy + y * k:.1f}" for x, y in pts)
+    return ('<svg viewBox="0 0 110 110" width="110" height="110" role="img" '
+            'aria-label="Shape of your track">'
+            f'<polyline points="{d}" fill="none" stroke="#2bd4d9" stroke-width="2.2" '
+            'stroke-linejoin="round" stroke-linecap="round"/></svg>')
+
+
+def _pending_card(rows):
+    """Vorschau der aufgehobenen Session(s) - die Belohnung vor der Registrierung."""
+    s = max(rows, key=lambda r: _num_or_none(r.get("speed_1s_kmh")) or 0)
+    sport = (s.get("sport") or "").strip().lower()
+    zellen = []
+
+    def _zelle(wert, label):
+        zellen.append(
+            "<div style='min-width:5.2rem;'>"
+            f"<div style='font-size:1.45rem;font-weight:800;line-height:1.15;'>{wert}</div>"
+            f"<div style='font-size:.72rem;letter-spacing:.06em;opacity:.7;'>{label}</div></div>")
+
+    v1 = _num_or_none(s.get("speed_1s_kmh"))
+    v30 = _num_or_none(s.get("speed_30s_kmh"))
+    km = _num_or_none(s.get("distance_km"))
+    dau = int(_num_or_none(s.get("duration_s")) or 0)
+    if v1 and v1 > 0:
+        _zelle(f"{v1:.1f} <span style='font-size:.8rem;'>km/h</span>",
+               f"TOP SPEED · {v1 / 1.852:.1f} kn")
+    if v30 and v30 > 0 and sport not in ("sup", "surf"):
+        _zelle(f"{v30:.1f} <span style='font-size:.8rem;'>km/h</span>", "BEST 30 S")
+    if km and km > 0:
+        _zelle(f"{km:.1f} <span style='font-size:.8rem;'>km</span>", "DISTANCE")
+    if dau > 0:
+        _zelle(f"{dau // 3600}:{dau % 3600 // 60:02d} <span style='font-size:.8rem;'>h</span>",
+               "TIME")
+    jumps = int(_num_or_none(s.get("jumps")) or 0)
+    if jumps > 0:
+        _zelle(str(jumps), "JUMPS")
+    kopf = " · ".join(x for x in (
+        (sport or "session").upper(),
+        escape(str(s.get("spot") or "")),
+        escape(str(s.get("date") or "")[:10])) if x)
+    rang = _pending_rank(s)
+    if rang and rang[1] >= 2:
+        platz = (f"<div style='margin-top:.7rem;font-size:1.05rem;'>🏁 You'd be "
+                 f"<b style='color:#2bd4d9;'>#{rang[0]} of {rang[1]}</b> riders at "
+                 f"<b>{escape(str(s.get('spot')))}</b> (top speed).</div>")
+    elif rang:
+        platz = (f"<div style='margin-top:.7rem;font-size:1.05rem;'>🏁 You'd be the "
+                 f"<b style='color:#2bd4d9;'>first rider</b> on the board at "
+                 f"<b>{escape(str(s.get('spot')))}</b>.</div>")
+    else:
+        platz = ""
+    mehr = (f"<div style='margin-top:.35rem;opacity:.75;font-size:.85rem;'>+ {len(rows) - 1} more "
+            f"session{'s' if len(rows) > 2 else ''} waiting from this watch.</div>"
+            if len(rows) > 1 else "")
+    st.markdown(
+        "<div style='border:1px solid rgba(43,212,217,.55);border-radius:14px;"
+        "padding:1rem 1.1rem;margin:.4rem 0 .8rem;background:rgba(43,212,217,.07);'>"
+        f"<div style='font-size:.75rem;letter-spacing:.08em;color:#2bd4d9;font-weight:700;'>"
+        f"YOUR SESSION · {kopf}</div>"
+        "<div style='display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.6rem;'>"
+        f"<div style='display:flex;gap:1.1rem;flex-wrap:wrap;flex:1 1 14rem;'>{''.join(zellen)}</div>"
+        f"<div style='flex:0 0 auto;'>{_pending_shape_svg(s.get('shape'))}</div></div>"
+        f"{platz}{mehr}</div>",
+        unsafe_allow_html=True)
+
+
+def _pending_claim(code):
+    """Ingest bitten, die aufgehobenen Sessions ins Konto zu legen. -> Anzahl neu
+    (0 bei Fehler; die Zeilen bleiben dann liegen und der naechste Login versucht es wieder)."""
+    _base = os.environ.get("INGEST_URL", "https://ingest-kxxw.onrender.com").rstrip("/")
+    try:
+        with urlopen(f"{_base}/pending_claim?{urlencode({'code': code})}", timeout=90) as r:
+            res = json.loads(r.read().decode()) or {}
+    except Exception:  # noqa: BLE001
+        return 0
+    return int(res.get("added") or 0) if res.get("ok") else 0
+
+
+def _pending_auto_claim(user, force=False):
+    """Gehoert zum Konto ein Uhr-Code mit aufgehobenen Sessions? Dann uebernehmen.
+
+    Einmal je Sitzung (eine kleine Abfrage), nach jedem Koppeln erneut (force).
+    Deckt alle Wege ab: Code vor der Registrierung, Banner, Konto-Bereich."""
+    if st.session_state.get("_pend_geprueft") and not force:
+        return 0
+    st.session_state["_pend_geprueft"] = True
+    try:
+        code = _pair_code(get_device_token(user["id"]))
+        if not code or _pending_count(code) <= 0:
+            return 0
+        with st.spinner("Moving your watch sessions into your account …"):
+            n = _pending_claim(code)
+    except Exception:  # noqa: BLE001 - darf nie die Seite reissen
+        return 0
+    if n > 0:
+        try:
+            load_sessions.clear()
+        except Exception:  # noqa: BLE001
+            pass
+        st.session_state["_pend_flash"] = n
+    else:
+        st.session_state.pop("_pend_geprueft", None)     # naechster Lauf versucht es wieder
+    return n
+
+
+def _watch_code_entry():
+    """Login-Seite, ganz oben: Code der Uhr -> eigene Session sehen, ohne Konto."""
+    if "_pair_code" not in st.session_state:
+        _qp = _pair_code(st.query_params.get("watch"))
+        if _qp:
+            st.session_state["_pair_code"] = _qp
+            st.session_state["_pair_rows"] = _pending_rows(_qp)
+    code = st.session_state.get("_pair_code")
+    rows = st.session_state.get("_pair_rows") or []
+    if code and rows:
+        _pending_card(rows)
+        st.success("**Keep it — create a free account below.** This session moves into "
+                   "your account automatically, and your watch is connected from then on.")
+        return
+    with st.form("watch_code_form"):
+        st.markdown("**⌚ Got a code on your watch?** See the session you just "
+                    "recorded — no account needed.")
+        _c1, _c2 = st.columns([3, 2])
+        _in = _c1.text_input("Watch code", placeholder="e.g. AB3KQ7",
+                             label_visibility="collapsed")
+        _go = _c2.form_submit_button("Show my session", type="primary",
+                                     use_container_width=True)
+    if _go:
+        _n = int(st.session_state.get("_pair_tries", 0)) + 1
+        st.session_state["_pair_tries"] = _n
+        _c = _pair_code(_in)
+        if _n > _PAIR_VERSUCHE:
+            st.warning("Too many attempts — please register and enter the code after login.")
+        elif not _c:
+            st.error("That doesn't look like a watch code — it has 6 letters/digits, "
+                     "shown on the watch after a session (“your code: …”).")
+        else:
+            st.session_state["_pair_code"] = _c
+            st.session_state["_pair_rows"] = _pending_rows(_c)
+            st.rerun()
+    elif code:
+        st.info(f"Code **{code}** noted — no session has arrived for it yet. Create your "
+                "account below; your watch is connected right away. Then tap **↻ Resend** "
+                "on the watch (phone nearby) and your sessions upload.")
+
+
+def _pair_link_new_account(username):
+    """Code aus der Vorschau gleich ans neue Konto haengen. So ueberlebt er auch
+    den Umweg ueber die Bestaetigungs-Mail (anderes Geraet, neue Sitzung): Beim
+    ersten Login findet _pending_auto_claim ihn in device_tokens."""
+    code = st.session_state.get("_pair_code")
+    if not code:
+        return False
+    try:
+        u = get_user((username or "").strip())
+        return bool(u and admin_set_device_token(u["id"], code)[0])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def render_login():
+    _watch_code_entry()
+    _von_uhr = bool(st.session_state.get("_pair_code"))
+
     st.markdown("## 🔐 Sign in")
-    st.info(
-        "Please log in or register. Afterwards you can join groups or "
-        "create your own."
-    )
+    if not _von_uhr:
+        st.info(
+            "Please log in or register. Afterwards you can join groups or "
+            "create your own."
+        )
 
     st.markdown(
         '<div style="text-align:center;margin:.5rem 0 1rem;opacity:.85;">'
@@ -22904,7 +23163,12 @@ def render_login():
         unsafe_allow_html=True,
     )
 
-    tab_login, tab_register = st.tabs(["Log in", "Register"])
+    # Wer mit einem Uhr-Code kommt, hat noch kein Konto: Registrieren steht dann
+    # vorn (Streamlit kann einen Tab nicht per Code umschalten, nur die Reihenfolge).
+    if _von_uhr:
+        tab_register, tab_login = st.tabs(["Register", "Log in"])
+    else:
+        tab_login, tab_register = st.tabs(["Log in", "Register"])
 
     with tab_login:
         with st.form("login_form"):
@@ -22922,6 +23186,9 @@ def render_login():
                         "link we sent you – or resend it below."
                     )
                 else:
+                    # Mit Uhr-Code eingeloggt (bestehendes Konto): Uhr koppeln;
+                    # die Uebernahme macht _pending_auto_claim nach dem Rerun.
+                    _pair_link_new_account(user["username"])
                     login_session(user, remember)
                     st.rerun()
             else:
@@ -22938,10 +23205,15 @@ def render_login():
         # Leute mit "Connect watch ... your code" hierher - ohne diesen
         # Hinweis wissen sie nicht, dass der Code NACH der Registrierung
         # eingegeben wird (Befund 19.10.: 0 % Konversion trotz Code).
-        st.caption("⌚ Coming from your **watch** (“Connect watch … your "
-                   "code”)? Register here — after your first login a banner "
-                   "asks for the code, and your recorded sessions upload "
-                   "right after.")
+        if _von_uhr:
+            st.caption(f"⌚ Watch code **{st.session_state['_pair_code']}** is attached "
+                       "to this registration — your watch is connected as soon as "
+                       "the account exists.")
+        else:
+            st.caption("⌚ Coming from your **watch** (“Connect watch … your "
+                       "code”)? Enter the code at the top of this page to see "
+                       "your session first — or register here and enter it after "
+                       "your first login.")
         with st.form("register_form"):
             new_username = st.text_input("Choose a username")
             new_email = st.text_input("Email")
@@ -22981,6 +23253,10 @@ def render_login():
 
                 if ok:
                     st.success(message)
+                    if _pair_link_new_account(new_username):
+                        st.info("⌚ Your watch is connected to the new account. Your "
+                                "recorded session appears in **My Results** right "
+                                "after your first login.")
                 else:
                     st.error(message)
 
@@ -24384,13 +24660,27 @@ def _watch_connect_banner(user):
             if _ok2:
                 st.session_state["_cw_weg"] = True
                 st.session_state["_cw_zeigen"] = False
-                st.success("Watch connected — now tap “↻ Resend” on the watch "
-                           "once to upload sessions you already recorded.")
+                # Was der Server unter dem Code schon aufgehoben hat, kommt
+                # sofort ins Konto - ohne Griff zur Uhr.
+                if _pending_auto_claim(user, force=True) > 0:
+                    st.success("Watch connected.")
+                else:
+                    st.success("Watch connected — now tap “↻ Resend” on the watch "
+                               "once to upload sessions you already recorded.")
             else:
                 st.error(_msg2)
 
 
+# Aufgehobene Uhr-Sessions (Code vor der Registrierung eingegeben, oder Uhr
+# schon gekoppelt und Upload trotzdem abgewiesen) ins Konto holen: einmal je Sitzung.
+_pending_auto_claim(current_user)
 _watch_connect_banner(current_user)
+if st.session_state.get("_pend_flash"):
+    _pf = int(st.session_state.pop("_pend_flash"))
+    st.success(f"🎉 {_pf} session{'s' if _pf != 1 else ''} from your watch "
+               f"{'are' if _pf != 1 else 'is'} now in your account — open "
+               "**My Results** to see them. Your watch is connected; future "
+               "sessions upload automatically.")
 
 
 # Reine Spots-Seite (Revierführer) – ersetzt die Rankings; Header/Umschalter oben
