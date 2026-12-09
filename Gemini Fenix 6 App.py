@@ -19410,7 +19410,7 @@ def _track_dt(n_points, duration_s, fallback=5.0):
     return dt
 
 
-def _df_from_track(points, duration_s, idx=None, dt=None):
+def _df_from_track(points, duration_s, idx=None, dt=None, max_kmh=None):
     """Track-Punkte -> DataFrame im Upload-Format (timestamp/speed_kmh/distance).
 
     Damit lassen sich fuer einen ZUSCHNITT dieselben Kennzahlen berechnen wie
@@ -19436,6 +19436,11 @@ def _df_from_track(points, duration_s, idx=None, dt=None):
     seg = _haversine_m(lat[:-1], lon[:-1], lat[1:], lon[1:])
     sek = np.diff(pos) * dt
     sek[sek <= 0] = dt                    # darf nie 0 werden (Division)
+    if max_kmh:
+        # Spitzen herausrechnen (09.12.2026): Abschnitte ueber der Grenze zaehlen
+        # als Stillstand - weder Tempo noch Strecke. Die Zeit bleibt stehen, und
+        # es entsteht keine Naht wie beim Herausschneiden von Punkten.
+        seg = np.where(seg / sek * 3.6 > float(max_kmh), 0.0, seg)
     speeds = np.concatenate([[0.0], seg / sek * 3.6])
     dist = np.concatenate([[0.0], np.cumsum(seg)])
     t0 = pd.Timestamp("2000-01-01")
@@ -19445,9 +19450,9 @@ def _df_from_track(points, duration_s, idx=None, dt=None):
     })
 
 
-def _metrics_from_track(points, duration_s, sport, idx=None, dt=None):
+def _metrics_from_track(points, duration_s, sport, idx=None, dt=None, max_kmh=None):
     """Kennzahlen eines (zugeschnittenen) Tracks – gleiche Formeln wie der Upload."""
-    df = _df_from_track(points, duration_s, idx=idx, dt=dt)
+    df = _df_from_track(points, duration_s, idx=idx, dt=dt, max_kmh=max_kmh)
     if df is None or df.empty:
         return None
     best_1s = best_average_speed(df, 1)
@@ -19527,7 +19532,8 @@ def _save_trimmed_session(session_id, points, metrics):
                    *[sessions_table.c[f] for f in _TRIM_FIELDS])
             .where(sessions_table.c.id == int(session_id))).mappings().first()
         vals = dict(metrics)
-        vals["track"] = json.dumps([[round(p[0], 5), round(p[1], 5)] for p in points])
+        if points is not None:            # None = nur Kennzahlen (Spitzen entfernen)
+            vals["track"] = json.dumps([[round(p[0], 5), round(p[1], 5)] for p in points])
         if _TRIM_KEEP_BACKUP and cur is not None and not cur.get("trim_backup"):
             vals["trim_backup"] = json.dumps({
                 "track": cur.get("track"),
@@ -19555,6 +19561,46 @@ def _restore_original_session(session_id):
                      .where(sessions_table.c.id == int(session_id)).values(**vals))
     clear_data_caches()
     return True
+
+
+# SPITZEN ENTFERNEN STATT STREICHEN (Jan 09.12.2026: "Ich vermute, es liegt an der
+# Uhr und nicht daran, dass jemand mogelt. Ich wuerde da nur die Peaks entfernen").
+# Liegt der Top-Speed ueber der Grenze der Sportart (_SPORT_MAX_KMH), werden die
+# Tempo-Werte aus dem Track neu gerechnet - Abschnitte ueber der Grenze zaehlen
+# dabei als Stillstand. Der Track selbst bleibt unveraendert (ein Track ohne
+# Zeitstempel kann keine Luecke darstellen: herausgenommene Punkte ergaeben an
+# der Naht eine neue, groessere Spitze). Dauer und Gleitwerte bleiben von der
+# Uhr; die Distanz wird nur um die herausgerechnete Strecke gekuerzt. Das
+# Original wird wie beim Zuschnitt einmalig gesichert und ist wiederherstellbar.
+_DESPIKE_FIELDS = ("speed_1s_kmh", "speed_1s_kn", "speed_30s_kmh", "speed_30s_kn",
+                   "speed_500m_kmh", "speed_nm_kmh", "speed_5x10_kmh",
+                   "speed_alpha500_kmh", "longest_run_m", "longest_run_km")
+
+
+def _despike_plan(track, db_row):
+    """Was 'Spitzen entfernen' aendern wuerde - oder None, wenn nichts zu retten
+    ist (keine Grenze fuer die Sportart, kein Track, auch danach nichts Plausibles)."""
+    sport = str((db_row or {}).get("sport") or "").strip().lower()
+    limit = _SPORT_MAX_KMH.get(sport)
+    if not limit or not track or len(track) < 4:
+        return None
+    dur = (db_row or {}).get("duration_s")
+    dt = _track_dt(len(track), dur)
+    lat = np.array([p[0] for p in track], dtype=float)
+    lon = np.array([p[1] for p in track], dtype=float)
+    seg = _haversine_m(lat[:-1], lon[:-1], lat[1:], lon[1:])
+    zu = (seg / dt * 3.6) > limit
+    new = _metrics_from_track(track, dur, sport, dt=dt, max_kmh=limit)
+    top = (new or {}).get("speed_1s_kmh")
+    if not top or top > limit:
+        return None
+    vals = {f: new.get(f) for f in _DESPIKE_FIELDS}
+    weg_km = float(seg[zu].sum()) / 1000.0
+    alt_km = _num_or_none((db_row or {}).get("total_distance_km"))
+    if weg_km > 0 and alt_km:
+        vals["total_distance_km"] = round(max(0.0, alt_km - weg_km), 2)
+    return {"vals": vals, "limit": limit, "n_zu": int(zu.sum()), "n": int(len(seg)),
+            "weg_km": weg_km, "dt": dt}
 
 
 def render_session_trim(row):
@@ -20293,6 +20339,32 @@ def render_admin_sessions():
             st.rerun()
         c2.caption("Freigeben setzt den Trust auf die Uhr-Basis. Die Physik-Prüfungen "
                    "(unmögliche Werte) greifen weiterhin.")
+        if "not plausible for this sport" in row["Status"]:
+            with get_engine().connect() as _conn:
+                _dbr = _conn.execute(sessions_table.select().where(
+                    sessions_table.c.id == int(row["id"]))).mappings().first()
+            _plan = _despike_plan(_parse_track(load_session_track(row["id"])),
+                                  dict(_dbr) if _dbr is not None else {})
+            if not _plan:
+                st.caption("✂️ Spitzen entfernen geht hier nicht: kein ausreichender Track, "
+                           "oder auch ohne die Spitzen bleibt kein plausibler Wert.")
+            else:
+                _alt = _num_or_none(_dbr.get("speed_1s_kmh"))
+                _neu = _plan["vals"]["speed_1s_kmh"]
+                st.info(
+                    f"✂️ **Nur die Spitzen entfernen:** Top 2 s {_alt:.1f} → **{_neu:.1f} km/h**. "
+                    + (f"{_plan['n_zu']} von {_plan['n']} Track-Abschnitten liegen über "
+                       f"{_plan['limit']:.0f} km/h ({_plan['weg_km']:.1f} km) und zählen dann nicht mehr. "
+                       if _plan["n_zu"] else
+                       f"Im Track (~{_plan['dt']:.0f} s je Punkt) liegt kein Abschnitt über "
+                       f"{_plan['limit']:.0f} km/h – die Spitze war kürzer als ein Track-Punkt. ")
+                    + "Die Tempo-Werte werden aus dem Track neu gerechnet (etwas gröber als von "
+                      "der Uhr), der Track bleibt, das Original wird gesichert.")
+                if st.button("✂️ Spitzen entfernen und Session werten", key="adm_sess_despike",
+                             use_container_width=True):
+                    _save_trimmed_session(row["id"], None, _plan["vals"])
+                    st.success(f"Session #{row['id']}: Spitzen entfernt, Top 2 s jetzt {_neu:.1f} km/h.")
+                    st.rerun()
     else:
         if c1.button("⛔ Streichen (nicht mehr werten)", key="adm_sess_strike",
                      use_container_width=True):
