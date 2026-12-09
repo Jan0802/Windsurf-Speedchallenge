@@ -18472,7 +18472,7 @@ def render_admin():
     if not st.session_state.get("is_admin"):
         st.caption("Bitte mit dem Admin-Passwort anmelden.")
         with st.form("admin_login"):
-            pw = st.text_input("Admin-Passwort", type="password")
+            pw = st.text_input("Admin-Passwort", type="password", autocomplete="current-password")
             ok = st.form_submit_button("Anmelden")
         if ok:
             if pw == admin_pw:
@@ -21632,7 +21632,7 @@ def render_spotadmin():
                 sel = url_spot
             else:
                 sel = st.selectbox("Spot", ["– auswählen –"] + spots)
-            pw = st.text_input("Spot-Passwort", type="password")
+            pw = st.text_input("Spot-Passwort", type="password", autocomplete="current-password")
             ok = st.form_submit_button("Anmelden")
         if ok:
             sp = url_spot if (url_spot and url_spot in spots) else (
@@ -23228,8 +23228,9 @@ def render_login():
 
     with tab_login:
         with st.form("login_form"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
+            # autocomplete: sonst schlaegt iOS bei jeder Anmeldung ein neues Passwort vor (09.12.2026)
+            username = st.text_input("Username", autocomplete="username")
+            password = st.text_input("Password", type="password", autocomplete="current-password")
             remember = st.checkbox("Stay logged in", value=True)
             submitted = st.form_submit_button("Log in")
 
@@ -23674,7 +23675,7 @@ def render_user_profile(user):
         # --- Passwort ändern ---
         if _section("🔒 Change password", f"sec_pw_{user['id']}"):
             with st.form(f"pw_form_{user['id']}"):
-                old_pw = st.text_input("Current password", type="password")
+                old_pw = st.text_input("Current password", type="password", autocomplete="current-password")
                 new_pw1 = st.text_input("New password (min. 6 characters)", type="password")
                 new_pw2 = st.text_input("Repeat new password", type="password")
 
