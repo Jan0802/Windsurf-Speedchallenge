@@ -23556,6 +23556,13 @@ def render_session_editor(user):
             _hilfe = (
                 "Pick a spot below and save – then it counts."
                 if not _session_counts_in_ranking(row.get("surfspot")) else
+                # Tempo ueber der Sportart-Grenze (09.12.2026): mit dem Wasser-Check
+                # hat das nichts zu tun - der Hinweis darauf waere hier falsch.
+                "The values stay visible for you. A peak like this usually comes from "
+                "a GPS glitch or from a boat or car ride recorded along with the "
+                "session. An admin can remove just the peaks – the rest of your "
+                "session then counts again."
+                if "not plausible for this sport" in _excl else
                 "The values stay visible for you. If this spot is definitely on the "
                 "water, an admin can tick “Gewässer bestätigt” for it in the "
                 "backoffice – then sessions like this count again (the physics "
