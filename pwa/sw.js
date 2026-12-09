@@ -22,7 +22,7 @@ const CACHE = 'ws-shell-v1';
 const OFFLINE = '/offline.html';
 
 // Nur die Notfallseite und ihr Icon. Mehr waere geraten.
-const VORRAT = [OFFLINE, '/app/static/pwa/icon-192.png'];
+const VORRAT = [OFFLINE, '/static/ws-icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -54,8 +54,8 @@ self.addEventListener('push', (e) => {
   catch (err) { try { d.body = e.data.text(); } catch (e2) {} }
   e.waitUntil(self.registration.showNotification(d.title, {
     body: d.body,
-    icon: '/app/static/pwa/icon-192.png',
-    badge: '/app/static/pwa/icon-192.png',
+    icon: '/static/ws-icon-192.png',
+    badge: '/static/ws-icon-192.png',
     data: { url: d.url || '/' },
     // Gleiches tag = die neue Nachricht ERSETZT die alte, statt sich zu
     // stapeln. Wer drei Tage nicht hineingesehen hat, soll nicht drei

@@ -59,6 +59,14 @@ QUELLE = os.path.join(HIER, "pwa")
 # Ein vorhandener Block wird ersetzt, nicht ein zweiter angehaengt.
 MARKE_AUF = "<!-- pwa:anfang (install_pwa.py) -->"
 MARKE_ZU = "<!-- pwa:ende -->"
+# Bilder NICHT an der Wurzel / unter /app/static/ ausliefern (Jan 09.12.2026: "warum
+# hat die App nur einen grauen Buchstaben?"): Streamlit 1.58 mit Starlette 1.x
+# beantwortet PNG/JPEG/WebP ausserhalb von /static/ mit 500 (seine gzip-Zwischenschicht
+# sendet den Antwortkopf nicht mehr) - das iPhone malt dann selbst einen Buchstaben.
+# Unter /static/ wird die Schicht uebersprungen. Auf dem Server: <streamlit>/static/static/.
+# Icons: static/pwa/<name> -> /static/ws-<name>; Kopffotos: static/hero/* -> /static/ws-hero/*
+BILD_PFAD = "static"
+BILD_MARKE = "/static/ws-apple-touch-icon.png"     # steht im aktuellen Block
 # Der Ankerpunkt im Streamlit-<head>. Aendert Streamlit ihn, scheitert der Lauf
 # sichtbar - siehe Modulkommentar.
 ANKER = "<title>Streamlit</title>"
@@ -82,7 +90,8 @@ def ist_installiert() -> bool:
     """Steht der Block schon im <head>? Billige Pruefung fuer den App-Start."""
     try:
         index = os.path.join(streamlit_static(), "index.html")
-        return MARKE_AUF in io.open(index, encoding="utf-8").read()
+        html = io.open(index, encoding="utf-8").read()
+        return MARKE_AUF in html and BILD_MARKE in html
     except Exception:  # noqa: BLE001
         return False
 
@@ -139,12 +148,12 @@ def kopf_block(sw_name: str) -> str:
     sport_js = "[" + ",".join(f"'{s}'" for s in sportarten) + "]"
 
     return f"""{MARKE_AUF}
-    <link rel="manifest" href="/pwa.webmanifest" />
+    <link rel="manifest" href="/pwa.webmanifest?v=2" />
     <meta name="theme-color" content="#02162b" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="WaterSessions" />
-    <link rel="apple-touch-icon" href="/app/static/pwa/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="/static/ws-apple-touch-icon.png" />
     <script>
       /* Kopffoto SOFORT anfordern, nicht erst wenn Streamlit laeuft.
        *
@@ -180,7 +189,7 @@ def kopf_block(sw_name: str) -> str:
           _l.rel = 'preload';
           _l.as = 'image';
           _l.type = 'image/webp';
-          _l.href = '/app/static/hero/' + _sp + '-' + _br + '.webp';
+          _l.href = '/static/ws-hero/' + _sp + '-' + _br + '.webp';
           document.head.appendChild(_l);
         }}
       }} catch (e) {{}}
@@ -238,6 +247,19 @@ def installieren(laut: bool = True) -> str:
         shutil.copy2(q, os.path.join(ziel, name))
         sag(f"install_pwa: {name} kopiert")
 
+    # --- 2b. Bilder nach /static/ (siehe BILD_PFAD) ------------------------
+    bild_ziel = os.path.join(ziel, BILD_PFAD)
+    os.makedirs(os.path.join(bild_ziel, "ws-hero"), exist_ok=True)
+    icon_dir = os.path.join(HIER, "static", "pwa")
+    for name in sorted(os.listdir(icon_dir)):
+        if name.endswith(".png"):
+            shutil.copy2(os.path.join(icon_dir, name), os.path.join(bild_ziel, "ws-" + name))
+    hero_dir = os.path.join(HIER, "static", "hero")
+    for name in sorted(os.listdir(hero_dir) if os.path.isdir(hero_dir) else []):
+        if name.endswith(".webp"):
+            shutil.copy2(os.path.join(hero_dir, name), os.path.join(bild_ziel, "ws-hero", name))
+    sag("install_pwa: Icons und Kopffotos nach /static/ kopiert")
+
     # --- 3. index.html ergaenzen ------------------------------------------
     if not os.path.isfile(index):
         fehler(f"{index} fehlt")
@@ -266,7 +288,9 @@ def installieren(laut: bool = True) -> str:
     neu = io.open(index, encoding="utf-8").read()
     pruef = [
         ('rel="manifest"', 'rel="manifest"' in neu),
-        ("apple-touch-icon", "apple-touch-icon" in neu),
+        ("apple-touch-icon", BILD_MARKE in neu),
+        ("Icon liegt unter /static/",
+         os.path.isfile(os.path.join(ziel, BILD_PFAD, "ws-apple-touch-icon.png"))),
         (f"Registrierung auf /{sw_name}", f"/{sw_name}" in neu),
         ("Installationsleiste eingebettet", "ws-install-ask" in neu),
         ("Push-Leiste eingebettet", "ws-push-auth" in neu),

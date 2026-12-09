@@ -115,7 +115,7 @@
 
     var kopf = el('div', 'display:flex;gap:12px;align-items:center;');
     var bild = document.createElement('img');
-    bild.src = '/app/static/pwa/icon-192.png';
+    bild.src = '/static/ws-icon-192.png';
     bild.alt = '';
     bild.style.cssText = 'width:42px;height:42px;border-radius:11px;flex:0 0 auto;';
     var text = el('div', 'flex:1 1 auto;');

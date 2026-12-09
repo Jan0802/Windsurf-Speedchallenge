@@ -22174,7 +22174,7 @@ _HERO_POS_Y = {"windsurf": "8%", "wingsurf": "12%"}
 
 _hero_css = ""
 if os.path.exists(app_path("static", "hero", f"{sport}-1920.webp")):
-    _u = "/app/static/hero"
+    _u = "/static/ws-hero"      # nicht /app/static: dort gibt es 500, siehe install_pwa.BILD_PFAD
     _hero_pos = _HERO_POS_Y.get(sport)
     # Der Wert MUSS an .st-key-herobox selbst haengen, nicht an einem Kind:
     # Das Foto liegt als Hintergrund auf diesem Container, und

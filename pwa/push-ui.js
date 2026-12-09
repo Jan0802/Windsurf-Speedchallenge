@@ -163,7 +163,7 @@
         try {
           new Notification('Notifications are on',
             { body: 'You will hear from us when something happens.',
-              icon: '/app/static/pwa/icon-192.png' });
+              icon: '/static/ws-icon-192.png' });
         } catch (e) {}
         if (fertig) { fertig(true, ''); }
       })
