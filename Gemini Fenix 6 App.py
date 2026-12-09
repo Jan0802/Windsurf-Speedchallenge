@@ -10252,6 +10252,16 @@ def _session_counts_in_ranking(spot):
     return _field_set(spot)
 
 
+# OBERGRENZE JE SPORTART (Jan 09.12.2026: "mit einem Wakeboard 80 km/h, das ist
+# ziemlich unglaubwuerdig" - Session stand mit Trust 70 als gewertet da). Die
+# allgemeine Grenze von 130 km/h ist am Windsurf-/Kite-Rekord ausgerichtet; fuer
+# Sportarten ohne Segel liegt sie weit ueber allem Moeglichen. Wakeboard: Seilbahn
+# ~30, Boot ~35-40 km/h, mit hartem Anschneiden kurz darueber - 65 laesst Luft.
+# SUP: gepaddelt 8-15, Downwind-Welle bis ~30 - 40 laesst Luft. Wer darueber
+# liegt, sass im Boot oder im Auto. Dieselben Werte stehen im Ingest (_TRUST_SQL).
+_SPORT_MAX_KMH = {"wakeboard": 65.0, "sup": 40.0}
+
+
 def _exclusion_reason(row, water_ok_spots=None):
     """Gibt einen kurzen Grund (str) zurueck, wenn die Session sicher unplausibel
     ist – sonst None. 'row' ist eine DataFrame-Zeile (dict-artig). Fuer Spots in
@@ -10287,6 +10297,9 @@ def _exclusion_reason(row, water_ok_spots=None):
     # Ueber jedem Weltrekord (Wind/Kite ~120 km/h).
     if s1 is not None and s1 > 130:
         return "Speed above any world record (>130 km/h)"
+    _smax = _SPORT_MAX_KMH.get(str(row.get("sport") or "").strip().lower())
+    if s1 is not None and _smax and s1 > _smax:
+        return f"Speed not plausible for this sport (>{_smax:.0f} km/h)"
     # Menschlich unmoegliche Paddel-Kadenz (real 40–70/min).
     if mcad is not None and mcad > 120:
         return "Paddle cadence physically impossible (>120 spm)"
