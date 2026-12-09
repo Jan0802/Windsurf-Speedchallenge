@@ -19603,6 +19603,54 @@ def _despike_plan(track, db_row):
             "weg_km": weg_km, "dt": dt}
 
 
+# AUTOMATISCH, OHNE KLICK (Jan 09.12.2026: "Das ist aber bloed, denn so wurde seine
+# Fahrt nicht gewertet. Dadurch koennten Surfer abspringen"). Ein GPS-Ausreisser
+# der Uhr darf eine ehrliche Session nicht aus der Wertung werfen, bis ein Admin
+# oder der Fahrer es bemerkt. Darum raeumt die App selbst auf: hoechstens alle
+# 5 Minuten eine kleine Abfrage nach Sessions ueber der Sportart-Grenze, die noch
+# nie angefasst wurden (trim_backup leer) und nicht von Hand gestrichen sind.
+# Gibt es einen Plan, wird er sofort angewandt - Original gesichert, im Backoffice
+# wiederherstellbar. "trim_backup leer" ist zugleich die Bremse: eine vom Admin
+# wiederhergestellte Session wird nicht wieder automatisch veraendert. Ohne Plan
+# (reine Fahrt ueber der Grenze, kein Track) bleibt die Session ausgeschlossen;
+# die Knoepfe im Backoffice und im Session-Editor bleiben als Handweg.
+# Laeuft auf Modulebene bei jedem Durchlauf, der bis hierher kommt - also bevor
+# die Seiten weiter unten ihre Daten laden. Die Formeln liegen in der App, darum
+# hier und nicht im Ingest: bis zum naechsten Seitenaufruf der App fehlt eine
+# solche Session auf den oeffentlichen Ingest-Seiten.
+@st.cache_data(ttl=300, show_spinner=False)
+def _auto_despike():
+    n = 0
+    try:
+        rows = []
+        with get_engine().connect() as conn:
+            for _sp, _lim in _SPORT_MAX_KMH.items():
+                rows += conn.execute(
+                    select(sessions_table.c.id, sessions_table.c.sport,
+                           sessions_table.c.duration_s, sessions_table.c.total_distance_km,
+                           sessions_table.c.track)
+                    .where(func.lower(sessions_table.c.sport) == _sp)
+                    .where(sessions_table.c.speed_1s_kmh > _lim)
+                    .where(sessions_table.c.trim_backup.is_(None))
+                    .where(sessions_table.c.trust_score.is_(None)
+                           | (sessions_table.c.trust_score >= 0))
+                    .limit(20)).mappings().all()
+        for _r in rows:
+            try:
+                _plan = _despike_plan(_parse_track(_r.get("track")), dict(_r))
+                if _plan:
+                    _save_trimmed_session(_r["id"], None, _plan["vals"])
+                    n += 1
+            except Exception:  # noqa: BLE001 - eine kaputte Session haelt die anderen nicht auf
+                pass
+    except Exception:  # noqa: BLE001 - Aufraeumen darf nie eine Seite kippen
+        pass
+    return n
+
+
+_auto_despike()
+
+
 def render_session_trim(row):
     """Karte + Zuschnitt einer Session (Admin).
 
