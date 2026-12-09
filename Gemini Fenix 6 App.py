@@ -19607,7 +19607,7 @@ def _despike_plan(track, db_row):
 # Fahrt nicht gewertet. Dadurch koennten Surfer abspringen"). Ein GPS-Ausreisser
 # der Uhr darf eine ehrliche Session nicht aus der Wertung werfen, bis ein Admin
 # oder der Fahrer es bemerkt. Darum raeumt die App selbst auf: hoechstens alle
-# 5 Minuten eine kleine Abfrage nach Sessions ueber der Sportart-Grenze, die noch
+# 20 Sekunden eine kleine Abfrage nach Sessions ueber der Sportart-Grenze, die noch
 # nie angefasst wurden (trim_backup leer) und nicht von Hand gestrichen sind.
 # Gibt es einen Plan, wird er sofort angewandt - Original gesichert, im Backoffice
 # wiederherstellbar. "trim_backup leer" ist zugleich die Bremse: eine vom Admin
@@ -19618,17 +19618,27 @@ def _despike_plan(track, db_row):
 # die Seiten weiter unten ihre Daten laden. Die Formeln liegen in der App, darum
 # hier und nicht im Ingest: bis zum naechsten Seitenaufruf der App fehlt eine
 # solche Session auf den oeffentlichen Ingest-Seiten.
-@st.cache_data(ttl=300, show_spinner=False)
+# 20 SEKUNDEN, nicht Minuten ("man moechte seine Zeiten ja so schnell wie moeglich
+# sehen"): Wer nach dem Upload die App oeffnet, soll die bereinigte Session schon
+# beim ersten Blick sehen. Damit das billig bleibt, holt die Abfrage KEINE Tracks;
+# die werden nur fuer neue Kandidaten einzeln geladen. Sessions ohne Plan merkt
+# sich der Prozess (_despike_ohne_plan), sonst wuerde ihr Track alle 20 s geladen.
+@st.cache_resource(show_spinner=False)
+def _despike_ohne_plan():
+    return set()
+
+
+@st.cache_data(ttl=20, show_spinner=False)
 def _auto_despike():
     n = 0
     try:
         rows = []
+        _kein = _despike_ohne_plan()
         with get_engine().connect() as conn:
             for _sp, _lim in _SPORT_MAX_KMH.items():
                 rows += conn.execute(
                     select(sessions_table.c.id, sessions_table.c.sport,
-                           sessions_table.c.duration_s, sessions_table.c.total_distance_km,
-                           sessions_table.c.track)
+                           sessions_table.c.duration_s, sessions_table.c.total_distance_km)
                     .where(func.lower(sessions_table.c.sport) == _sp)
                     .where(sessions_table.c.speed_1s_kmh > _lim)
                     .where(sessions_table.c.trim_backup.is_(None))
@@ -19636,11 +19646,15 @@ def _auto_despike():
                            | (sessions_table.c.trust_score >= 0))
                     .limit(20)).mappings().all()
         for _r in rows:
+            if _r["id"] in _kein:
+                continue
             try:
-                _plan = _despike_plan(_parse_track(_r.get("track")), dict(_r))
+                _plan = _despike_plan(_parse_track(load_session_track(_r["id"])), dict(_r))
                 if _plan:
                     _save_trimmed_session(_r["id"], None, _plan["vals"])
                     n += 1
+                else:
+                    _kein.add(_r["id"])
             except Exception:  # noqa: BLE001 - eine kaputte Session haelt die anderen nicht auf
                 pass
     except Exception:  # noqa: BLE001 - Aufraeumen darf nie eine Seite kippen
