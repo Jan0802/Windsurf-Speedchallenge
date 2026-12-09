@@ -143,7 +143,12 @@ def kopf_block(sw_name: str) -> str:
         for n in (os.listdir(hero_dir) if os.path.isdir(hero_dir) else [])
         if n.endswith("-1920.webp")
     })
-    if not sportarten:
+    # Kopffotos sind aus (Jan 09.12.2026, siehe HERO_FOTO in der App): dann auch
+    # nichts vorab laden - sonst holt jeder Besucher ein Bild, das nie erscheint.
+    HERO_VORABLADEN = False
+    if not HERO_VORABLADEN:
+        sportarten = []
+    elif not sportarten:
         sag("install_pwa: WARNUNG - keine Kopffotos gefunden, kein Vorabladen")
     sport_js = "[" + ",".join(f"'{s}'" for s in sportarten) + "]"
 
