@@ -22172,8 +22172,14 @@ _hero_icon = (
 # nachgesehen, nicht geraten (hero_crop5.py, gleiche Methode).
 _HERO_POS_Y = {"windsurf": "8%", "wingsurf": "12%"}
 
+# KOPFFOTO AUS (Jan 09.12.2026: "die Bilder im Header sind wieder da - das sollte
+# nicht sein"). Die Fotos waren seit Anfang November unsichtbar, weil der Server sie
+# mit 500 auslieferte; das Wasserzeichen unten ist seitdem der gewollte Kopfbereich.
+# Der Icon-Fix vom 09.12. hatte sie versehentlich zurueckgebracht. Wieder an: True
+# (und HERO_VORABLADEN in install_pwa.py).
+HERO_FOTO = False
 _hero_css = ""
-if os.path.exists(app_path("static", "hero", f"{sport}-1920.webp")):
+if HERO_FOTO and os.path.exists(app_path("static", "hero", f"{sport}-1920.webp")):
     _u = "/static/ws-hero"      # nicht /app/static: dort gibt es 500, siehe install_pwa.BILD_PFAD
     _hero_pos = _HERO_POS_Y.get(sport)
     # Der Wert MUSS an .st-key-herobox selbst haengen, nicht an einem Kind:
