@@ -23560,7 +23560,7 @@ def render_session_editor(user):
                 # hat das nichts zu tun - der Hinweis darauf waere hier falsch.
                 "The values stay visible for you. A peak like this usually comes from "
                 "a GPS glitch or from a boat or car ride recorded along with the "
-                "session. An admin can remove just the peaks – the rest of your "
+                "session. You can remove just the peaks below – the rest of your "
                 "session then counts again."
                 if "not plausible for this sport" in _excl else
                 "The values stay visible for you. If this spot is definitely on the "
@@ -23568,6 +23568,35 @@ def render_session_editor(user):
                 "backoffice – then sessions like this count again (the physics "
                 "checks still apply).")
             st.error(f"⛔ **Not counted in the rankings:** {_excl}\n\n{_hilfe}")
+            # SPITZEN SELBST ENTFERNEN (Jan 09.12.2026: "wenn mal wirklich mehr Surfer
+            # unterwegs sind, waere es besser, jeder koennte seine Spitzen selber
+            # entfernen"). Unbedenklich, weil der Fahrer nichts waehlen kann: dieselbe
+            # feste Rechnung wie im Backoffice (_despike_plan), nur Abschnitte UEBER
+            # der Sportart-Grenze fallen weg, das Ergebnis liegt immer darunter, und
+            # eine reine Fahrt ueber der Grenze bekommt gar keinen Plan. Das Original
+            # ist gesichert; der Admin kann es im Backoffice wiederherstellen.
+            if "not plausible for this sport" in _excl:
+                _plan = _despike_plan(_parse_track(load_session_track(sid)), dict(row))
+                if not _plan:
+                    st.caption("The peaks can't be removed automatically here (no usable GPS "
+                               "track, or nothing plausible is left without them). "
+                               "Please use the contact form – we'll have a look.")
+                else:
+                    _alt = _num_or_none(row.get("speed_1s_kmh"))
+                    _neu = _plan["vals"]["speed_1s_kmh"]
+                    st.info(
+                        f"✂️ **Remove the peaks:** top 2 s {_alt:.1f} → **{_neu:.1f} km/h**. "
+                        + (f"{_plan['n_zu']} of {_plan['n']} track sections are above "
+                           f"{_plan['limit']:.0f} km/h ({_plan['weg_km']:.1f} km) and will no longer count. "
+                           if _plan["n_zu"] else
+                           "The peak was shorter than one track point. ")
+                        + "Your speed values are recalculated from the GPS track (slightly coarser "
+                          "than the watch values). The track itself stays, and the original is kept.")
+                    if st.button("✂️ Remove the peaks and count this session",
+                                 key=f"edit_despike_{sid}", use_container_width=True):
+                        _save_trimmed_session(sid, None, _plan["vals"])
+                        st.success(f"Done – top 2 s is now {_neu:.1f} km/h and the session counts.")
+                        st.rerun()
 
         rider = load_profiles().get(user["username"], {})
         spots = rider.get("spots", [])
