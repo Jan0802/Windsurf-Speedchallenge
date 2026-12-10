@@ -24905,13 +24905,15 @@ def _year_review_data(year):
 
     stats = [
         {"k": "sessions", "v": int(len(d)), "dec": 0, "unit": "", "label": "sessions on the water"},
-        {"k": "riders", "v": int(d["_name"].nunique()), "dec": 0, "unit": "", "label": "riders"},
+        # KEINE Fahrerzahl (Jan 10.12.2026: "man sieht auch, dass wir noch sehr wenige
+        # sind"): eine Zahl, die gross inszeniert wird, muss gross sein. Summen wie km
+        # und Stunden beeindrucken auch bei wenigen Fahrern, Namen sowieso.
         {"k": "spots", "v": int(d["_spot"].nunique()), "dec": 0, "unit": "",
          "label": "spots" + (f" in {len(laender)} countries" if len(laender) > 1 else "")},
         {"k": "km", "v": round(float(d["_km"].sum()), 0), "dec": 0, "unit": "km", "label": "ridden in total"},
         {"k": "hours", "v": round(float(d["_h"].sum()), 0), "dec": 0, "unit": "h", "label": "of water time"},
     ]
-    if top_tag is not None and int(tage.max()) > 1:
+    if top_tag is not None and int(tage.max()) >= 5:      # darunter wirkt die Zahl duenn
         stats.append({"k": "day", "v": int(tage.max()), "dec": 0, "unit": "",
                       "label": "sessions on the busiest day · " + top_tag.strftime("%d %b")})
     vv = d.dropna(subset=["_v"])
@@ -24944,6 +24946,9 @@ def _year_review_data(year):
         s = vv[vv["_sport"] == k].sort_values("_v", ascending=False).drop_duplicates("_name").head(3)
         if s.empty:
             continue
+        # Wer weit hinter dem Ersten liegt, fuellt das Podium nicht auf: 61 / 60 / 8 km/h
+        # zeigt nur, dass es keinen Dritten gab (und stellt einen Anfaenger bloss).
+        s = s[s["_v"] >= 0.6 * float(s["_v"].iloc[0])]
         speed.append({"title": f"Top speed · {_lab(k)}", "icon": "⚡", "rows": [
             {"name": r["_name"], "sport": "", "value": f"{r['_v']:.1f} km/h",
              "note": f"{r['_spot']} · {_day(r['date'])}"} for _, r in s.iterrows()]})
@@ -24960,8 +24965,15 @@ def _year_review_data(year):
         coldest = [{"name": r["_name"], "sport": _lab(r["_sport"]), "value": f"{r['_t']:.1f} °C",
                     "note": f"{r['_spot']} · {_day(r['date'])}"} for _, r in cs.iterrows()]
 
+    # Eine "Top 3" mit ein oder zwei Namen sieht verlassen aus - dann steht dort nur
+    # der Sieger, als Champion statt als lueckenhafte Rangliste.
+    for t_ in tables + speed:
+        if len(t_["rows"]) < 3:
+            t_["rows"], t_["champion"] = t_["rows"][:1], True
+    champ = {"icebear": len(icebear) < 3, "coldest": len(coldest) < 3}
+    icebear, coldest = (icebear[:1] if champ["icebear"] else icebear), (coldest[:1] if champ["coldest"] else coldest)
     return {"year": int(year), "stats": stats, "tables": [t_ for t_ in tables if t_["rows"]],
-            "speed": speed, "icebear": icebear, "coldest": coldest,
+            "speed": speed, "icebear": icebear, "coldest": coldest, "champ": champ,
             "min_temp_sessions": _YEAR_REVIEW_MIN_TEMP_SESSIONS}
 
 
@@ -25018,6 +25030,12 @@ h2{font-size:19px;margin:26px 0 10px;color:#fff}
 .row .v{font-weight:700;color:var(--aqua);white-space:nowrap;font-variant-numeric:tabular-nums}
 .card.gold .row .v{color:var(--gold)}
 .foot{margin:18px 0 4px;font-size:12px;color:#7f97ab;text-align:center}
+.cta{margin:28px 0 6px;padding:20px 16px;text-align:center;border-radius:16px;border:1px solid rgba(245,197,66,.55);
+  background:linear-gradient(180deg,rgba(245,197,66,.14),rgba(255,255,255,.03))}
+.cta b{display:block;font-size:clamp(19px,3.2vw,26px);color:var(--gold2)}
+.cta span{display:block;margin:6px 0 14px;font-size:14px;color:#cfe0ee}
+.cta a{display:inline-block;background:var(--gold);color:#1b1400;font-weight:800;text-decoration:none;
+  border-radius:999px;padding:9px 22px;font-size:15px}
 @media(max-width:640px){#stage{height:330px}}
 </style></head><body>
 <div id="stage"><div id="bar"></div><button id="skip" type="button">Skip ›</button></div>
@@ -25037,7 +25055,7 @@ function later(fn, ms){timers.push(setTimeout(fn, ms));}
 function scenes(){
   var s=[];
   s.push(function(){var d=el("div","scene"); d.appendChild(el("div","kick","MyWaterSessions")); d.appendChild(el("div","num",String(D.year)));
-    d.appendChild(el("div","lab","The year on the water")); return {node:d, hold:2100};});
+    d.appendChild(el("div","lab","Year one. The first names on the board.")); return {node:d, hold:2600};});
   D.stats.forEach(function(st){s.push(function(){var d=el("div","scene"); var n=el("div","num"); var t=document.createTextNode("0"); n.appendChild(t);
     if(st.unit){n.appendChild(el("small",null,st.unit));} d.appendChild(n); d.appendChild(el("div","lab",st.label));
     return {node:d, hold:2300, start:function(){var t0=null, dur=1200; function step(ts){if(done) return; if(t0===null) t0=ts;
@@ -25050,29 +25068,32 @@ function scenes(){
   return s;
 }
 
-function rows(card, list){
+function rows(card, list, champion){
   var med=["🥇","🥈","🥉"];
-  list.forEach(function(r,i){var row=el("div","row"); row.appendChild(el("span","m",med[i]||String(i+1)));
+  list.forEach(function(r,i){var row=el("div","row"); row.appendChild(el("span","m",champion?"\uD83C\uDFC6":(med[i]||String(i+1))));
     var n=el("div","n"); n.appendChild(el("b",null,r.name)); var sub=[r.sport,r.note].filter(function(x){return x;}).join(" · ");
     if(sub) n.appendChild(el("i",null,sub)); row.appendChild(n); row.appendChild(el("span","v",r.value)); card.appendChild(row);});
 }
-function card(t, gold){var c=el("div","card"+(gold?" gold":"")); c.appendChild(el("h3",null,(t.icon?t.icon+" ":"")+t.title)); rows(c,t.rows); return c;}
+function card(t, gold){var c=el("div","card"+(gold?" gold":"")); c.appendChild(el("h3",null,(t.icon?t.icon+" ":"")+t.title)); rows(c,t.rows,!!t.champion); return c;}
 
 function build(){
   result.textContent="";
-  var h=el("div","head"); h.appendChild(el("h1",null,String(D.year))); h.appendChild(el("p",null,"The year on the water · all sports"));
+  var h=el("div","head"); h.appendChild(el("h1",null,String(D.year))); h.appendChild(el("p",null,"Year one. The first names on the board."));
   var rp=el("button",null,"▶ Play again"); rp.id="replay"; rp.type="button"; rp.onclick=function(){play(true);}; h.appendChild(rp); result.appendChild(h);
   var g=el("div","grid"); D.stats.forEach(function(st){var t=el("div","tile"); t.appendChild(el("b",null,fmt(st.v,st.dec)+(st.unit?" "+st.unit:"")));
     t.appendChild(el("span",null,st.label)); g.appendChild(t);}); result.appendChild(g);
   if(D.icebear.length||D.coldest.length){result.appendChild(el("h2",null,"🐻‍❄️ Icebear awards"));
     var c=el("div","cards");
-    if(D.icebear.length) c.appendChild(card({title:"Icebear of the Year · lowest average air temperature",icon:"",rows:D.icebear},true));
-    if(D.coldest.length) c.appendChild(card({title:"Coldest session "+D.year,icon:"",rows:D.coldest},true));
+    if(D.icebear.length) c.appendChild(card({title:"Icebear of the Year · lowest average air temperature",icon:"",rows:D.icebear,champion:D.champ.icebear},true));
+    if(D.coldest.length) c.appendChild(card({title:"Coldest session "+D.year,icon:"",rows:D.coldest,champion:D.champ.coldest},true));
     result.appendChild(c);}
-  if(D.tables.length){result.appendChild(el("h2",null,"🏆 Top 3 · all sports")); var c2=el("div","cards");
+  if(D.tables.length){result.appendChild(el("h2",null,"🏆 The podium · all sports")); var c2=el("div","cards");
     D.tables.forEach(function(t){c2.appendChild(card(t,false));}); result.appendChild(c2);}
   if(D.speed.length){result.appendChild(el("h2",null,"⚡ Top speed by sport")); var c3=el("div","cards");
     D.speed.forEach(function(t){c3.appendChild(card(t,false));}); result.appendChild(c3);}
+  var cta=el("div","cta"); cta.appendChild(el("b",null,(D.year+1)+" is open \u2013 your name could be here."));
+  cta.appendChild(el("span",null,"Every session counts from 1 January. Works with any watch."));
+  var ca=el("a",null,"Join in \u203A"); ca.href=D.join_url; ca.target="_top"; cta.appendChild(ca); result.appendChild(cta);
   result.appendChild(el("div","foot","Only sessions that count in the rankings (spot set, plausibility check). Temperature = air temperature at session time; Icebear of the Year needs at least "+D.min_temp_sessions+" sessions with a temperature value."));
 }
 
@@ -25121,6 +25142,7 @@ def render_year_review_page(year):
         st.caption(f"👀 Preview (Backoffice) – public from {_YEAR_REVIEW_FROM:%d %b %Y}. "
                    "Numbers keep changing until the year is over.")
     # "</" im JSON wuerde das <script> beenden (ein Fahrername reicht dafuer).
+    data = dict(data, join_url=_app_base_url())      # Aufruf am Ende: zur Start-/Anmeldeseite
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     components.html(_YEAR_REVIEW_HTML.replace("__DATA__", blob), height=470, scrolling=False)
 
