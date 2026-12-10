@@ -195,6 +195,23 @@
     box-shadow: inset 0 -2px 0 0 #2bd4d9 !important;
 }
 
+/* Jahresrückblick („2026") in Gold – der einzige farbige Eintrag der Leiste,
+   damit er als Sonderpunkt auffällt (Jan 10.12.2026). Sichtbar ab 01.01. */
+.st-key-navbar .st-key-switch_view_year button,
+.st-key-navbar .st-key-switch_view_year button p {
+    color: #f5c542 !important;
+    font-weight: 800 !important;
+}
+
+.st-key-navbar .st-key-switch_view_year button:hover,
+.st-key-navbar .st-key-switch_view_year button:hover p {
+    color: #ffe08a !important;
+}
+
+.st-key-navbar .st-key-switch_view_year button[kind="primary"] {
+    box-shadow: inset 0 -2px 0 0 #f5c542 !important;
+}
+
 /* ---- Kopfleiste auf dem Handy: Raster statt Stapel ----------------------
    Vorher stapelten die zehn Knöpfe untereinander (globale Handy-Regel:
    flex-basis 100 %) und füllten den ganzen Bildschirm, bevor Inhalt kam.
@@ -257,6 +274,12 @@
 
     .st-key-navbar [data-testid="stHorizontalBlock"] > div:nth-child(n+9) {
         flex: 0 0 calc(50% - 3px) !important;
+    }
+
+    /* Der Jahresrückblick bekommt im Raster eine eigene Zeile; sonst stünden
+       fünf Ansichten zu zweit und die letzte allein. */
+    .st-key-navbar [data-testid="stHorizontalBlock"] > div:has(.st-key-switch_view_year) {
+        flex: 0 0 100% !important;
     }
 
     /* Auf dem Handy ist der aktive Knopf ohne Fläche schwer zu erkennen – der
