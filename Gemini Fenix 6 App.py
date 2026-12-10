@@ -21981,6 +21981,9 @@ _is_live_view = st.query_params.get("view") == "live"
 # angemeldet hat (Knopf dort) - so laesst er sich vorab pruefen. Seite und
 # Daten: render_year_review_page weiter unten.
 _YEAR_REVIEW = 2026
+# Downloads der Uhr-App im Connect-IQ-Store (Jan 10.12.2026: "die ueber 1000 Downloads
+# erwaehnen mit einem hope to see you here"). Von Hand nachziehen; 0 = Satz entfaellt.
+_YEAR_REVIEW_DOWNLOADS = 1000
 _YEAR_REVIEW_FROM = datetime(_YEAR_REVIEW + 1, 1, 1).date()
 
 
@@ -25032,6 +25035,10 @@ h2{font-size:19px;margin:26px 0 10px;color:#fff}
 .foot{margin:18px 0 4px;font-size:12px;color:#7f97ab;text-align:center}
 .cta{margin:28px 0 6px;padding:20px 16px;text-align:center;border-radius:16px;border:1px solid rgba(245,197,66,.55);
   background:linear-gradient(180deg,rgba(245,197,66,.14),rgba(255,255,255,.03))}
+.cta span.dl{margin:8px 0 0;font-size:15px;color:#fff}
+.thanks{margin:30px 0 0;text-align:center}
+.thanks b{display:block;font-size:clamp(18px,3vw,24px);color:#fff}
+.thanks span{display:block;margin-top:6px;font-size:14px;color:#cfe0ee}
 .cta b{display:block;font-size:clamp(19px,3.2vw,26px);color:var(--gold2)}
 .cta span{display:block;margin:6px 0 14px;font-size:14px;color:#cfe0ee}
 .cta a{display:inline-block;background:var(--gold);color:#1b1400;font-weight:800;text-decoration:none;
@@ -25065,6 +25072,9 @@ function scenes(){
     d.appendChild(el("div","big",r.name)); d.appendChild(el("div","lab",r.value+(r.note?" · "+r.note:""))); return {node:d, hold:3000};});}
   if(D.icebear.length) award("🐻‍❄️","Icebear of the Year",D.icebear[0]);
   if(D.coldest.length) award("🥶","Coldest session "+D.year,D.coldest[0]);
+  s.push(function(){var d=el("div","scene"); d.appendChild(el("div","kick","MWS · Year One"));
+    d.appendChild(el("div","big","Thanks to all riders")); d.appendChild(el("div","lab","You put the first names on the board."));
+    return {node:d, hold:3000};});
   return s;
 }
 
@@ -25091,7 +25101,11 @@ function build(){
     D.tables.forEach(function(t){c2.appendChild(card(t,false));}); result.appendChild(c2);}
   if(D.speed.length){result.appendChild(el("h2",null,"⚡ Top speed by sport")); var c3=el("div","cards");
     D.speed.forEach(function(t){c3.appendChild(card(t,false));}); result.appendChild(c3);}
+  var th=el("div","thanks"); th.appendChild(el("b",null,"MWS Year One – thanks to all riders."));
+  th.appendChild(el("span",null,"Every session, every spot, every cold morning: you put the first names on the board."));
+  result.appendChild(th);
   var cta=el("div","cta"); cta.appendChild(el("b",null,(D.year+1)+" is open \u2013 your name could be here."));
+  if(D.downloads>0) cta.appendChild(el("span","dl","The watch app has passed "+fmt(D.downloads,0).replace(/ /g,",")+" downloads on Garmin Connect IQ – hope to see you here."));
   cta.appendChild(el("span",null,"Every session counts from 1 January. Works with any watch."));
   var ca=el("a",null,"Join in \u203A"); ca.href=D.join_url; ca.target="_top"; cta.appendChild(ca); result.appendChild(cta);
   result.appendChild(el("div","foot","Only sessions that count in the rankings (spot set, plausibility check). Temperature = air temperature at session time; Icebear of the Year needs at least "+D.min_temp_sessions+" sessions with a temperature value."));
@@ -25142,7 +25156,7 @@ def render_year_review_page(year):
         st.caption(f"👀 Preview (Backoffice) – public from {_YEAR_REVIEW_FROM:%d %b %Y}. "
                    "Numbers keep changing until the year is over.")
     # "</" im JSON wuerde das <script> beenden (ein Fahrername reicht dafuer).
-    data = dict(data, join_url=_app_base_url())      # Aufruf am Ende: zur Start-/Anmeldeseite
+    data = dict(data, join_url=_app_base_url(), downloads=int(_YEAR_REVIEW_DOWNLOADS))      # Aufruf am Ende: zur Start-/Anmeldeseite
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     components.html(_YEAR_REVIEW_HTML.replace("__DATA__", blob), height=470, scrolling=False)
 
