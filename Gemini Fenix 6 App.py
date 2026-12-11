@@ -21984,6 +21984,7 @@ _YEAR_REVIEW = 2026
 # Downloads der Uhr-App im Connect-IQ-Store (Jan 10.12.2026: "die ueber 1000 Downloads
 # erwaehnen mit einem hope to see you here"). Von Hand nachziehen; 0 = Satz entfaellt.
 _YEAR_REVIEW_DOWNLOADS = 1000
+_YEAR_REVIEW_MIN_GUIDES = 20      # Spotberichte erst ab dieser Zahl zeigen
 _YEAR_REVIEW_FROM = datetime(_YEAR_REVIEW + 1, 1, 1).date()
 
 
@@ -24916,6 +24917,15 @@ def _year_review_data(year):
         {"k": "km", "v": round(float(d["_km"].sum()), 0), "dec": 0, "unit": "km", "label": "ridden in total"},
         {"k": "hours", "v": round(float(d["_h"].sum()), 0), "dec": 0, "unit": "h", "label": "of water time"},
     ]
+    # Spotberichte im Revierfuehrer (Jan 11.12.2026: "wir haben ja ueber 100 Spotberichte").
+    # Live gezaehlt (Spots MIT Beschreibung) - eine grosse Zahl, die nicht von der
+    # Fahrerzahl abhaengt. Unter _YEAR_REVIEW_MIN_GUIDES bleibt sie weg (wirkt sonst duenn).
+    try:
+        n_guides = len(load_all_spot_info())
+    except Exception:
+        n_guides = 0
+    if n_guides >= _YEAR_REVIEW_MIN_GUIDES:
+        stats.append({"k": "guides", "v": int(n_guides), "dec": 0, "unit": "", "label": "spot guides online"})
     if top_tag is not None and int(tage.max()) >= 5:      # darunter wirkt die Zahl duenn
         stats.append({"k": "day", "v": int(tage.max()), "dec": 0, "unit": "",
                       "label": "sessions on the busiest day · " + top_tag.strftime("%d %b")})
