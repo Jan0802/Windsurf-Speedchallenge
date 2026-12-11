@@ -18579,6 +18579,30 @@ def render_admin():
 # Gleiche Neon-DB, Schema `mls`, rohes SQL wie beim MBS-Block: wer was wie
 # lange gemacht hat - Mitglieder, Lektionen, Minuten, Niveau, Kosten.
 
+def _mls_eindruck(richtig, uebungen, review, n_turns, fertig):
+    """Wie ist die Lektion gelaufen? (Jan 11.12.2026: unter "Eindruck" stand bei
+    Lektionen ohne Gespraech nichts - dort gibt es keine Niveau-Schaetzung.)
+    Urteil aus der Uebungsquote, dazu das Gespraech (Niveau-Eindruck, Fehlerzahl)."""
+    teile = []
+    n, ok = int(uebungen or 0), int(richtig or 0)
+    if n >= 3:
+        q = ok / n
+        teile.append(("🟢 sehr sicher" if q >= 0.9 else "🟢 gut" if q >= 0.75
+                      else "🟡 durchwachsen" if q >= 0.5 else "🔴 schwer gefallen") + f" ({q * 100:.0f} %)")
+    elif n:
+        teile.append(f"nur {n} Übung" + ("en" if n > 1 else "") + f" ({ok} richtig)")
+    rv = review if isinstance(review, dict) else {}
+    if rv:
+        est = str(rv.get("level_estimate") or "").strip()
+        fehler = len(rv.get("errors") or [])
+        teile.append("Gespräch" + (f" {est}" if est else "") + f", {fehler} Fehler")
+    elif int(n_turns or 0) > 0:
+        teile.append("Gespräch nicht ausgewertet")
+    if not teile:
+        return "ohne Übung beendet" if fertig else "abgebrochen / noch offen"
+    return " · ".join(teile) + ("" if fertig else " · nicht beendet")
+
+
 def _mls_profile_kurz(raw):
     """profile_json -> 'Schüler/in · Kl. 9 · fr' (nur Kernfelder)."""
     try:
@@ -19114,9 +19138,10 @@ def render_admin_mls():
             except (TypeError, ValueError):
                 titel = (r["wish"] or "")[:40]
             try:
-                est = (json.loads(r["review_json"] or "{}") or {}).get("level_estimate") or "–"
+                _rv = json.loads(r["review_json"] or "{}") or {}
             except (TypeError, ValueError):
-                est = "–"
+                _rv = {}
+            est = _mls_eindruck(r["richtig"], r["uebungen"], _rv, r["n_turns"], bool(r["finished_at"]))
             dauer = "–"
             if r["finished_at"] and r["started_at"] and r["finished_at"] > r["started_at"]:
                 dauer = f"{(r['finished_at'] - r['started_at']).total_seconds() / 60:.0f} min"
