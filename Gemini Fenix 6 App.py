@@ -24886,6 +24886,7 @@ def _year_review_data(year):
     d["_h"] = pd.to_numeric(d.get("duration_s"), errors="coerce").fillna(0.0).clip(lower=0) / 3600.0
     d["_v"] = pd.to_numeric(d.get("speed_1s_kmh"), errors="coerce")
     d["_t"] = pd.to_numeric(d.get("temp_c"), errors="coerce")
+    d["_a"] = pd.to_numeric(d.get("speed_5x10_kmh"), errors="coerce")
     d["_sport"] = d["sport"].fillna("").astype(str).str.strip().str.lower()
 
     def _lab(k):
@@ -24907,34 +24908,49 @@ def _year_review_data(year):
     tage = d.groupby(d["date"].dt.date).size()
     top_tag = tage.idxmax() if not tage.empty else None
 
-    stats = [
-        {"k": "sessions", "v": int(len(d)), "dec": 0, "unit": "", "label": "sessions on the water"},
-        # KEINE Fahrerzahl (Jan 10.12.2026: "man sieht auch, dass wir noch sehr wenige
-        # sind"): eine Zahl, die gross inszeniert wird, muss gross sein. Summen wie km
-        # und Stunden beeindrucken auch bei wenigen Fahrern, Namen sowieso.
-        {"k": "spots", "v": int(d["_spot"].nunique()), "dec": 0, "unit": "",
-         "label": "spots" + (f" in {len(laender)} countries" if len(laender) > 1 else "")},
-        {"k": "km", "v": round(float(d["_km"].sum()), 0), "dec": 0, "unit": "km", "label": "ridden in total"},
-        {"k": "hours", "v": round(float(d["_h"].sum()), 0), "dec": 0, "unit": "h", "label": "of water time"},
-    ]
-    # Spotberichte im Revierfuehrer (Jan 11.12.2026: "wir haben ja ueber 100 Spotberichte").
-    # Live gezaehlt (Spots MIT Beschreibung) - eine grosse Zahl, die nicht von der
-    # Fahrerzahl abhaengt. Unter _YEAR_REVIEW_MIN_GUIDES bleibt sie weg (wirkt sonst duenn).
+    # Grosse Zahlen (Jan 11.12.2026): "Sachen, die grossartig klingen" - die Downloads
+    # der Uhr-App und die Spotberichte. Fahrer, Sessions, km und Stunden als SUMME
+    # bleiben weg ("die sind leider noch zu klein. Hoffentlich koennen wir das
+    # naechstes Jahr machen") - sie stehen nur je Fahrer in den Tabellen.
+    stats = []
+    if int(_YEAR_REVIEW_DOWNLOADS) > 0:
+        stats.append({"k": "downloads", "v": int(_YEAR_REVIEW_DOWNLOADS), "dec": 0, "unit": "+",
+                      "label": "downloads of the Garmin watch app"})
+    # Spotberichte im Revierfuehrer: live gezaehlt (Spots MIT Beschreibung); unter
+    # _YEAR_REVIEW_MIN_GUIDES bleibt die Zahl weg (wirkt sonst duenn).
     try:
-        n_guides = len(load_all_spot_info())
-    except Exception:
-        n_guides = 0
-    if n_guides >= _YEAR_REVIEW_MIN_GUIDES:
-        stats.append({"k": "guides", "v": int(n_guides), "dec": 0, "unit": "", "label": "spot guides online"})
-    if top_tag is not None and int(tage.max()) >= 5:      # darunter wirkt die Zahl duenn
-        stats.append({"k": "day", "v": int(tage.max()), "dec": 0, "unit": "",
-                      "label": "sessions on the busiest day · " + top_tag.strftime("%d %b")})
+        guides = load_all_spot_info()
+    except Exception:  # noqa: BLE001
+        guides = []
+    if len(guides) >= _YEAR_REVIEW_MIN_GUIDES:
+        g_land = {(g.get("country") or "").strip() for g in guides} - {""}
+        stats.append({"k": "guides", "v": int(len(guides)), "dec": 0, "unit": "",
+                      "label": "spot guides" + (f" in {len(g_land)} countries" if len(g_land) > 1 else " online")})
     vv = d.dropna(subset=["_v"])
     vv = vv[vv["_v"] > 0]
     if not vv.empty:
         r = vv.loc[vv["_v"].idxmax()]
         stats.append({"k": "speed", "v": round(float(r["_v"]), 1), "dec": 1, "unit": "km/h",
-                      "label": f"fastest 2 s of the year · {r['_name']} · {_lab(r['_sport'])}"})
+                      "label": f"top speed of the year · {r['_name']} · {_lab(r['_sport'])}"})
+    aa = d.dropna(subset=["_a"])
+    aa = aa[aa["_a"] > 0]
+    if not aa.empty:
+        r = aa.loc[aa["_a"].idxmax()]
+        stats.append({"k": "avg", "v": round(float(r["_a"]), 1), "dec": 1, "unit": "km/h",
+                      "label": f"best average speed (5×10) · {r['_name']} · {_lab(r['_sport'])}"})
+
+    def _schnellste(frame, col, titel):
+        """Top 3 ueber alle Sportarten, je Fahrer die beste Fahrt."""
+        t3 = frame.sort_values(col, ascending=False).drop_duplicates("_name").head(3)
+        if t3.empty:
+            return None
+        t3 = t3[t3[col] >= 0.6 * float(t3[col].iloc[0])]      # kein Luecken-Fueller aufs Podium
+        return {"title": titel, "icon": "", "rows": [
+            {"name": r["_name"], "sport": _lab(r["_sport"]), "value": f"{r[col]:.1f} km/h",
+             "note": f"{r['_spot']} · {_day(r['date'])}"} for _, r in t3.iterrows()]}
+
+    top = [x for x in (_schnellste(vv, "_v", "Top speed · fastest 2 s"),
+                       _schnellste(aa, "_a", "Best average speed · Avg 5×10")) if x]
 
     def _top(series, fmt, n=3):
         s = series.sort_values(ascending=False).head(n)
@@ -24980,13 +24996,25 @@ def _year_review_data(year):
 
     # Eine "Top 3" mit ein oder zwei Namen sieht verlassen aus - dann steht dort nur
     # der Sieger, als Champion statt als lueckenhafte Rangliste.
-    for t_ in tables + speed:
+    # Top-Fahrer fuer die Animation (Jan 11.12.2026: "lieber die Top User ... wer fuhr an den
+    # meisten Spots"): der Sieger ausgewaehlter Tabellen - Namen statt kleiner Summen.
+    awards = []
+    for titel, kick in (("Most different spots", "Most spots ridden"), ("Most sessions", "Most sessions"),
+                        ("Most time on the water", "Most time on the water")):
+        t_ = next((x for x in tables if x["title"] == titel and x["rows"]), None)
+        if t_:
+            r0 = t_["rows"][0]
+            awards.append({"kick": kick, "name": r0["name"],
+                           "value": r0["value"] + {"Most different spots": " spots", "Most sessions": " sessions"}.get(titel, ""),
+                           "note": r0.get("sport") or ""})
+    for t_ in tables + speed + top:
         if len(t_["rows"]) < 3:
             t_["rows"], t_["champion"] = t_["rows"][:1], True
     champ = {"icebear": len(icebear) < 3, "coldest": len(coldest) < 3}
     icebear, coldest = (icebear[:1] if champ["icebear"] else icebear), (coldest[:1] if champ["coldest"] else coldest)
     return {"year": int(year), "stats": stats, "tables": [t_ for t_ in tables if t_["rows"]],
-            "speed": speed, "icebear": icebear, "coldest": coldest, "champ": champ,
+            "speed": speed, "top": top, "awards": awards,
+            "icebear": icebear, "coldest": coldest, "champ": champ,
             "min_temp_sessions": _YEAR_REVIEW_MIN_TEMP_SESSIONS}
 
 
@@ -25042,6 +25070,12 @@ h2{font-size:19px;margin:26px 0 10px;color:#fff}
 .row .n i{display:block;font-style:normal;font-size:12px;color:#8fa6b9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .v{font-weight:700;color:var(--aqua);white-space:nowrap;font-variant-numeric:tabular-nums}
 .card.gold .row .v{color:var(--gold)}
+/* Der Sieger doppelt so gross, mit Pokal (Jan 11.12.2026) */
+.row.win{align-items:center;padding:10px 0 12px}
+.row.win .m{width:46px;font-size:36px;line-height:1}
+.row.win .n b{font-size:clamp(22px,5.6vw,30px);line-height:1.15}
+.row.win .n i{font-size:13px}
+.row.win .v{font-size:clamp(20px,5vw,28px);color:var(--gold)}
 .foot{margin:18px 0 4px;font-size:12px;color:#7f97ab;text-align:center}
 .cta{margin:28px 0 6px;padding:20px 16px;text-align:center;border-radius:16px;border:1px solid rgba(245,197,66,.55);
   background:linear-gradient(180deg,rgba(245,197,66,.14),rgba(255,255,255,.03))}
@@ -25079,43 +25113,44 @@ function scenes(){
       var p=Math.min(1,(ts-t0)/dur); p=1-Math.pow(1-p,3); t.nodeValue=fmt(st.v*p, st.dec); if(p<1) requestAnimationFrame(step); else t.nodeValue=fmt(st.v, st.dec);}
       requestAnimationFrame(step);}};});});
   function award(emo, kick, r){s.push(function(){var d=el("div","scene"); d.appendChild(el("div","emo",emo)); d.appendChild(el("div","kick",kick));
-    d.appendChild(el("div","big",r.name)); d.appendChild(el("div","lab",r.value+(r.note?" · "+r.note:""))); return {node:d, hold:3000};});}
-  if(D.icebear.length) award("🐻‍❄️","Icebear of the Year",D.icebear[0]);
-  if(D.coldest.length) award("🥶","Coldest session "+D.year,D.coldest[0]);
-  s.push(function(){var d=el("div","scene"); d.appendChild(el("div","kick","MWS · Year One"));
+    d.appendChild(el("div","big",r.name)); d.appendChild(el("div","lab",r.value+(r.note?" \u00b7 "+r.note:""))); return {node:d, hold:3000};});}
+  (D.awards||[]).forEach(function(a){award("\uD83C\uDFC6", a.kick, a);});
+  s.push(function(){var d=el("div","scene"); d.appendChild(el("div","kick","MWS \u00b7 Year One"));
     d.appendChild(el("div","big","Thanks to all riders")); d.appendChild(el("div","lab","You put the first names on the board."));
     return {node:d, hold:3000};});
   return s;
 }
 
-function rows(card, list, champion){
-  var med=["🥇","🥈","🥉"];
-  list.forEach(function(r,i){var row=el("div","row"); row.appendChild(el("span","m",champion?"\uD83C\uDFC6":(med[i]||String(i+1))));
-    var n=el("div","n"); n.appendChild(el("b",null,r.name)); var sub=[r.sport,r.note].filter(function(x){return x;}).join(" · ");
+function rows(card, list){
+  var med=["\uD83C\uDFC6","\uD83E\uDD48","\uD83E\uDD49"];
+  list.forEach(function(r,i){var row=el("div","row"+(i===0?" win":"")); row.appendChild(el("span","m",med[i]||String(i+1)));
+    var n=el("div","n"); n.appendChild(el("b",null,r.name)); var sub=[r.sport,r.note].filter(function(x){return x;}).join(" \u00b7 ");
     if(sub) n.appendChild(el("i",null,sub)); row.appendChild(n); row.appendChild(el("span","v",r.value)); card.appendChild(row);});
 }
-function card(t, gold){var c=el("div","card"+(gold?" gold":"")); c.appendChild(el("h3",null,(t.icon?t.icon+" ":"")+t.title)); rows(c,t.rows,!!t.champion); return c;}
+function card(t, gold){var c=el("div","card"+(gold?" gold":"")); c.appendChild(el("h3",null,(t.icon?t.icon+" ":"")+t.title)); rows(c,t.rows); return c;}
 
 function build(){
   result.textContent="";
   var h=el("div","head"); h.appendChild(el("h1",null,String(D.year))); h.appendChild(el("p",null,"Year one. The first names on the board."));
-  var rp=el("button",null,"▶ Play again"); rp.id="replay"; rp.type="button"; rp.onclick=function(){play(true);}; h.appendChild(rp); result.appendChild(h);
-  var g=el("div","grid"); D.stats.forEach(function(st){var t=el("div","tile"); t.appendChild(el("b",null,fmt(st.v,st.dec)+(st.unit?" "+st.unit:"")));
+  var rp=el("button",null,"\u25B6 Play again"); rp.id="replay"; rp.type="button"; rp.onclick=function(){play(true);}; h.appendChild(rp); result.appendChild(h);
+  var g=el("div","grid"); D.stats.forEach(function(st){var t=el("div","tile"); t.appendChild(el("b",null,fmt(st.v,st.dec)+(st.unit?(st.unit==="+"?"":" ")+st.unit:"")));
     t.appendChild(el("span",null,st.label)); g.appendChild(t);}); result.appendChild(g);
-  if(D.icebear.length||D.coldest.length){result.appendChild(el("h2",null,"🐻‍❄️ Icebear awards"));
-    var c=el("div","cards");
-    if(D.icebear.length) c.appendChild(card({title:"Icebear of the Year · lowest average air temperature",icon:"",rows:D.icebear,champion:D.champ.icebear},true));
-    if(D.coldest.length) c.appendChild(card({title:"Coldest session "+D.year,icon:"",rows:D.coldest,champion:D.champ.coldest},true));
-    result.appendChild(c);}
-  if(D.tables.length){result.appendChild(el("h2",null,"🏆 The podium · all sports")); var c2=el("div","cards");
+  if(D.top&&D.top.length){result.appendChild(el("h2",null,"\u26A1 Fastest of the year \u00b7 all sports")); var c0=el("div","cards");
+    D.top.forEach(function(t){c0.appendChild(card(t,true));}); result.appendChild(c0);}
+  if(D.tables.length){result.appendChild(el("h2",null,"\uD83C\uDFC6 The podium \u00b7 all sports")); var c2=el("div","cards");
     D.tables.forEach(function(t){c2.appendChild(card(t,false));}); result.appendChild(c2);}
-  if(D.speed.length){result.appendChild(el("h2",null,"⚡ Top speed by sport")); var c3=el("div","cards");
+  if(D.speed.length){result.appendChild(el("h2",null,"\u26A1 Top speed by sport")); var c3=el("div","cards");
     D.speed.forEach(function(t){c3.appendChild(card(t,false));}); result.appendChild(c3);}
-  var th=el("div","thanks"); th.appendChild(el("b",null,"MWS Year One – thanks to all riders."));
+  if(D.icebear.length||D.coldest.length){result.appendChild(el("h2",null,"\uD83D\uDC3B\u200D\u2744\uFE0F Icebear awards"));
+    var c=el("div","cards");
+    if(D.icebear.length) c.appendChild(card({title:"Icebear of the Year \u00b7 lowest average air temperature",icon:"",rows:D.icebear},false));
+    if(D.coldest.length) c.appendChild(card({title:"Coldest session "+D.year,icon:"",rows:D.coldest},false));
+    result.appendChild(c);}
+  var th=el("div","thanks"); th.appendChild(el("b",null,"MWS Year One \u2013 thanks to all riders."));
   th.appendChild(el("span",null,"Every session, every spot, every cold morning: you put the first names on the board."));
   result.appendChild(th);
   var cta=el("div","cta"); cta.appendChild(el("b",null,(D.year+1)+" is open \u2013 your name could be here."));
-  if(D.downloads>0) cta.appendChild(el("span","dl","The watch app has passed "+fmt(D.downloads,0).replace(/ /g,",")+" downloads on Garmin Connect IQ – hope to see you here."));
+  if(D.downloads>0) cta.appendChild(el("span","dl","The watch app has passed "+fmt(D.downloads,0).replace(/ /g,",")+" downloads on Garmin Connect IQ \u2013 hope to see you here."));
   cta.appendChild(el("span",null,"Every session counts from 1 January. Works with any watch."));
   var ca=el("a",null,"Join in \u203A"); ca.href=D.join_url; ca.target="_top"; cta.appendChild(ca); result.appendChild(cta);
   result.appendChild(el("div","foot","Only sessions that count in the rankings (spot set, plausibility check). Temperature = air temperature at session time; Icebear of the Year needs at least "+D.min_temp_sessions+" sessions with a temperature value."));
